@@ -4,7 +4,7 @@ import { DT, GATE, KIDS, PL, PW, type MP, type Match } from '../engine';
 import type { Club } from '../model';
 import { ink } from './bits';
 import type { Official, Officials } from './officials';
-import { ARMS_UP, HOLD, OVERHEAD, READY, WINGS, action, gait, mix, type Pose } from './moves';
+import { ARMS_UP, HOLD, OVERHEAD, READY, WALL, WINGS, action, gait, mix, type Pose } from './moves';
 
 export type Cam = 'tv' | 'close' | 'behind' | 'top';
 export interface Look { home: Club; away: Club; kit: [string, string]; night: boolean; comp: string; side: 0 | 1; names: boolean; officials: Officials }
@@ -52,7 +52,7 @@ class Rig {
 }
 
 /** What the engine looked like after one step. */
-interface Snap { c: number; ps: Map<MP, [number, number, number, number]>; b: [number, number, number]; owner: MP | null; hands: MP | null; spare: { x: number; y: number; z: number } | null; type: string; taker: MP | null; flash: number; dir: number; refs: Official[]; focus: [number, number] | null; board: [number, number] | null }
+interface Snap { c: number; ps: Map<MP, [number, number, number, number]>; b: [number, number, number]; owner: MP | null; hands: MP | null; spare: { x: number; y: number; z: number } | null; type: string; taker: MP | null; flash: number; dir: number; refs: Official[]; focus: [number, number] | null; board: [number, number] | null; wall: MP[] }
 
 export class Pitch3D {
   private tape: Snap[] = []; private now = 0; private started = false; private balls: T.InstancedMesh; private nets: { g: T.BufferGeometry; base: Float32Array; n: [number, number]; end: number; moving: boolean }[] = []; private kidHold: number[] = KIDS.map(() => 1); private hb = 0; private hv = new T.Vector3();
@@ -205,6 +205,7 @@ export class Pitch3D {
     const s = 1 - Math.exp(-dt * 7); if (dt > 0) { g.ax += (clamp(dvx * 12, -9, 9) - g.ax) * s; g.az += (clamp(dvz * 12, -9, 9) - g.az) * s; } const leanF = clamp((g.ax * sf + g.az * cf) * 1.5, -11, 13), leanS = clamp(-(g.ax * cf - g.az * sf) * 1.7, -14, 14);
     const p = gait(g.ph, v, fwd, side, this.t, q.p.id), keeper = q.slot === 0;
     if (keeper && dBall < 42 && v < 3.4 && B.type !== 'kickoff') { const c = clamp((42 - dBall) / 16, 0, 1) * (1 - v / 5), hop = dBall < 26 ? Math.abs(Math.sin(this.t * 5.2)) * 5 : 0, base = { ...READY, tA: READY.tA + (p.tA - 2) * .8 + hop, kA: READY.kA + (p.kA - 5) * .7 + hop * 2, tB: READY.tB + (p.tB - 2) * .8 + hop, kB: READY.kB + (p.kB - 5) * .7 + hop * 2, sA: p.sA + 7, sB: p.sB + 7 }; mix(p, base, c); }
+    if (v < 1.2 && A.wall.includes(q)) mix(p, { ...p, ...WALL }, 1 - v / 1.2);
     if (happy > 0 && !keeper) mix(p, { ...p, ...(q === scorer ? WINGS : ARMS_UP), ...(q === scorer ? {} : { aA: 150 + Math.sin(this.t * 8 + q.p.id) * 16, aB: 150 + Math.sin(this.t * 8 + q.p.id + 1) * 16 }) }, happy);
     if (happy < 0) mix(p, { ...p, cx: p.cx + 18, aA: 8, aB: 8 }, -happy);
     if (act) mix(p, act.p, act.w);
@@ -225,7 +226,7 @@ export class Pitch3D {
     if (m.linedUp) { this.tape.length = 0; this.started = false; }
     const r = m.restart, b = m.ball, c = m.changes.find(q => q.on); if (this.tape.length && this.tape[this.tape.length - 1].c === m.clock) this.tape.pop();
     this.tape.push({ c: m.clock, ps: new Map(m.all().map(q => [q, [q.x, q.y, q.vx, q.vy]])), b: [b.x, b.y, b.z], owner: m.owner, hands: m.hands, spare: m.spare && { ...m.spare }, type: r?.type ?? '', taker: r?.taker ?? null, flash: m.goalFlash, dir: m.dir(this.o.side), refs: this.o.officials.all.map(o => ({ ...o })),
-      focus: m.booking && (m.clock - m.booking.at) * DT > .5 ? [m.booking.who.x, m.booking.who.y] : c ? [GATE[0], GATE[1]] : null, board: c ? [c.out.num, c.n.num] : null });
+      focus: m.booking && (m.clock - m.booking.at) * DT > .5 ? [m.booking.who.x, m.booking.who.y] : c ? [GATE[0], GATE[1]] : null, board: c ? [c.out.num, c.n.num] : null, wall: r?.wall ?? [] });
     for (const q of m.changes) if (q.on) this.tape[this.tape.length - 1].ps.set(q.n, [q.x, q.y, 0, q.y > GATE[1] ? -2.6 : 0]);
     if (this.tape.length > LAG + 4) this.tape.shift();
   }
@@ -255,7 +256,7 @@ export class Pitch3D {
     if (holder) { const e = holder.j.hand[0].matrixWorld.elements, f = holder.j.hand[1].matrixWorld.elements; this.hv.set((e[12] + f[12]) / 2, (e[13] + f[13]) / 2, (e[14] + f[14]) / 2); }
     this.hb = holder ? Math.min(1, this.hb + dt * 7) : Math.max(0, this.hb - dt * 9); if (jump && !holder) this.hb = 0;
     if (this.hb > 0) { bx += (this.hv.x - bx) * this.hb; by += (Math.max(.2, this.hv.y) - by) * this.hb; bz += (this.hv.z - bz) * this.hb; }
-    this.ball.position.set(bx, by, bz); this.spin.copy(this.ball.position).sub(this.lastBall); const d = this.spin.length(); if (d > .001 && d < 4 && this.hb < .5) this.ball.rotateOnWorldAxis(this.axis.set(this.spin.z, 0, -this.spin.x).normalize(), d / .2 * .6); this.lastBall.copy(this.ball.position);
+    this.ball.position.set(bx, by, bz); this.spin.copy(this.ball.position).sub(this.lastBall); const d = this.spin.length(); const roll = Math.hypot(this.spin.x, this.spin.z); if (roll > .001 && d < 4 && this.hb < .5) { this.ball.rotateOnWorldAxis(this.axis.set(this.spin.z / roll, 0, -this.spin.x / roll), roll / .2 * .6); this.ball.quaternion.normalize(); } // a ball moving straight up has no direction to roll in, which used to flatten it this.lastBall.copy(this.ball.position);
     this.ball.scale.setScalar(this.mode === 'top' ? 2.4 : 1); this.ring.visible = !!carrier && !B.hands; if (carrier) { this.ring.position.set(carrier.x, .03, carrier.z); this.ring.scale.setScalar(this.mode === 'top' ? 2.2 : 1); }
     this.ripple(m);
     this.crowd.forEach((c, i) => (c.position.y = this.cheer > 0 ? Math.abs(Math.sin(this.t * 7 + i * 1.6)) * .42 * this.cheer : Math.abs(Math.sin(this.t * 1.6 + i)) * .035));

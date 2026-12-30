@@ -117,7 +117,7 @@ export class MatchView {
       const [a, b] = m.stats, tp = a.poss + b.poss || 1, pc = (s: typeof a) => s.pass ? Math.round(100 * s.ok / s.pass) : 0;
       const row = (n: string, x: number, y: number, f = (v: number) => String(v)) => `<div class="stat"><b>${f(x)}</b><span>${n}</span><b>${f(y)}</b><i><u style="width:${x + y ? 100 * x / (x + y) : 50}%;background:${this.kit[0]}"></u><u style="flex:1;background:${this.kit[1]}"></u></i></div>`;
       const top = m.everyone().filter(q => q.mins > 20 || !m.finished).sort((x, y) => y.rating - x.rating).slice(0, 5);
-      el.innerHTML = row('Possession', a.poss / tp * 100, b.poss / tp * 100, v => Math.round(v) + '%') + row('Shots', a.shots, b.shots) + row('On target', a.on, b.on) + row('Expected goals', a.xg, b.xg, v => v.toFixed(1)) + row('Pass accuracy', pc(a), pc(b), v => v + '%') + row('Tackles won', a.tackles, b.tackles) + row('Corners', a.corners, b.corners) + row('Fouls', a.fouls, b.fouls) +
+      el.innerHTML = row('Possession', a.poss / tp * 100, b.poss / tp * 100, v => Math.round(v) + '%') + row('Shots', a.shots, b.shots) + row('On target', a.on, b.on) + row('Saves', Math.max(0, b.on - m.score[1]), Math.max(0, a.on - m.score[0])) + row('Expected goals', a.xg, b.xg, v => v.toFixed(1)) + row('Pass accuracy', pc(a), pc(b), v => v + '%') + row('Tackles won', a.tackles, b.tackles) + row('Corners', a.corners, b.corners) + row('Fouls', a.fouls, b.fouls) +
         `<h4>Best players</h4><div class="plist">${top.map(q => `<div>${posTag(q.pos)}<span>${q.p.name}<small>${m.teams[q.team].name}${q.goals ? `, ${q.goals} goal${q.goals > 1 ? 's' : ''}` : ''}</small></span><b>${Math.min(10, q.rating).toFixed(1)}</b></div>`).join('')}</div>`;
     }
   }

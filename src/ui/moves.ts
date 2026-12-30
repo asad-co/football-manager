@@ -41,6 +41,8 @@ const SLIDE: Clip = [[-.34, pose({ cx: 20, tA: 20, kA: 44, tB: 34, kB: 40 })], [
 const prone = pose({ y: .14, rx: 84, cx: -6, tA: -4, kA: 16, tB: -2, kB: 30, aA: 128, oA: 24, eA: 62, aB: 118, oB: 30, eB: 74, gr: 0 });
 const FALL: Clip = [[-.04, pose()], [.14, pose({ rx: 30, y: .02, cx: 12, tA: -30, kA: 62, tB: 22, kB: 40, aA: 78, aB: 92, oA: 30, oB: 30, gr: 0 })], [.38, prone], [.95, pose({ ...prone, kA: 52 })], [1.3, kneel], [1.75, pose()]];
 const STUMBLE: Clip = [[-.03, pose()], [.12, pose({ cx: 34, tB: 52, kB: 50, tA: -26, kA: 58, oA: 58, oB: 58, aA: 20 })], [.32, pose({ cx: 24, tA: 42, kA: 40, tB: -20, kB: 46, oA: 46, oB: 40 })], [.56, pose()]];
+export const WALL = { aA: 24, aB: 24, oA: -13, oB: -13, eA: 34, eB: 34, cx: 6 };
+const JUMP: Clip = [[-.34, pose({ ...WALL })], [-.2, pose({ ...WALL, cx: 18, tA: 32, kA: 58, tB: 32, kB: 58 })], [0, pose({ ...WALL, y: .42, cx: -2, tA: -4, kA: 14, tB: -4, kB: 14, gr: 0 })], [.17, pose({ ...WALL, cx: 12, tA: 22, kA: 42, tB: 22, kB: 42 })], [.4, pose()]];
 const PICK: Clip = [[-.42, pose()], [0, pose({ cx: 74, tA: 46, kA: 82, tB: 38, kB: 70, aA: 74, aB: 74, oA: -4, oB: -4, eA: 6, eB: 6 })], [.42, pose({ ...HOLD })]];
 function diveClip(a: Act): Clip {
   const w = a.pw, side = pose({ y: .16, rz: -90, cx: 6, tA: 10, kA: 28, tB: 30, kB: 52, aA: 150, oA: 6, eA: 20, aB: 158, oB: 6, eB: 14, gr: 0 }), up = a.down, high = Math.min(1, a.z / 2.2);
@@ -51,8 +53,8 @@ function catchClip(a: Act): Clip {
   const high = a.z > 1.9, low = a.z < .6;
   return [[-.36, READY], [0, high ? pose({ y: .5, cx: -4, aA: 170, aB: 170, oA: 0, oB: 0, eA: 14, eB: 14, tB: 40, kB: 70, gr: 0 }) : low ? pose({ cx: 66, tA: 48, kA: 92, tB: 22, kB: 100, aA: 66, aB: 66, oA: -4, oB: -4, eA: 10, eB: 10 }) : pose({ cx: 12, tA: 22, kA: 36, tB: 22, kB: 36, aA: 74, aB: 74, oA: -4, oB: -4, eA: 40, eB: 40 })], [.26, pose({ ...HOLD, cx: 24, tA: 14, kA: 24, tB: 14, kB: 24 })], [.6, pose({ ...HOLD })]];
 }
-const CLIPS: Partial<Record<Act['k'], Clip>> = { kick: KICK, head: HEAD, throwin: THROW, roll: ROLL, trap: TRAP, poke: POKE, slide: SLIDE, fall: FALL, stumble: STUMBLE, pick: PICK };
-const RANK: Record<Act['k'], number> = { trap: 0, poke: 2, kick: 3, roll: 3, throwin: 4, head: 4, catch: 4, pick: 4, stumble: 5, slide: 6, dive: 7, fall: 8 };
+const CLIPS: Partial<Record<Act['k'], Clip>> = { kick: KICK, head: HEAD, throwin: THROW, roll: ROLL, trap: TRAP, poke: POKE, slide: SLIDE, fall: FALL, stumble: STUMBLE, pick: PICK, jump: JUMP };
+const RANK: Record<Act['k'], number> = { trap: 0, poke: 2, jump: 2, kick: 3, roll: 3, throwin: 4, head: 4, catch: 4, pick: 4, stumble: 5, slide: 6, dive: 7, fall: 8 };
 /** The most important action happening now, and how far to blend it over normal movement. sideX is +1 when the action goes to the player's B side. */
 export function action(acts: Act[], clock: number, dt: number, sideX: (a: Act) => number, lefty: boolean): { p: Pose; w: number; a: Act } | null {
   let best: { p: Pose; w: number; a: Act } | null = null, rank = -1;
