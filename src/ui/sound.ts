@@ -1,5 +1,7 @@
 // Match sounds, all made in the browser: a crowd that follows the home team's fortunes, whistles, kicks and the net.
 import { DT, PL, PW, type Act, type MP, type Match } from '../engine';
+import { AUDIO, type Audio } from '../model';
+import { Voice } from './voice';
 
 type Ctx = BaseAudioContext;
 const rnd = (a: number, b: number) => a + Math.random() * (b - a), clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
@@ -37,19 +39,26 @@ export function mood(home: number, away: number, neutral: boolean) {
 let tapes: { people: AudioBuffer; shout: AudioBuffer; claps: AudioBuffer; hiss: AudioBuffer } | null = null;
 
 export class Sound {
-  private c: AudioContext | null = null; private out!: GainNode; private master!: GainNode; private bus!: Record<'talk' | 'hush' | 'sing' | 'clap' | 'roar' | 'away', GainNode>; private noise!: AudioBuffer;
-  private seen = new WeakSet<Act>(); private was: { r: Match['restart']; flash: number; score: number; half: boolean; done: boolean; net: number; shot: Match['shot'] } | null = null; private quiet = 0; private hidden = () => this.vol();
+  private c: AudioContext | null = null; private out!: GainNode; private fx!: GainNode; private master!: GainNode; private bus!: Record<'talk' | 'hush' | 'sing' | 'clap' | 'roar' | 'away', GainNode>; private noise!: AudioBuffer;
+  private seen = new WeakSet<Act>(); private was: { r: Match['restart']; flash: number; score: number; half: boolean; done: boolean; net: number; so: string; kicks: number; wood: number; half2: number; shot: Match['shot'] } | null = null; private quiet = 0; private hidden = () => this.vol();
+  private duck!: GainNode; private talk = false;
+  /** The crowd drops back at half-time and a little under the commentator. */
+  private dip() { if (this.c) this.duck.gain.setTargetAtTime((this.talk ? .62 : 1) * (this.paused && this.low ? .4 : 1), this.c.currentTime, .12); }
   private paused = false; private low = false; private next = 0;
-  constructor(private neutral: boolean, private on: boolean) { if (on) this.start(); document.addEventListener('visibilitychange', this.hidden); }
+  private voice: Voice | null = null; private tail = 0; private menu = false;
+  /** Let the player hear a volume they have just changed in the menu. The crowd can be heard already. */
+  sample(k: string) { if (!this.c || !this.on) return; if (k === 'effects') this.whistle(this.c.currentTime + .03, .35); if (k === 'voice') this.voice?.sample(); }
+  constructor(private neutral: boolean, private on: boolean, private mix: Audio = AUDIO) { if (on) this.start(); document.addEventListener('visibilitychange', this.hidden); }
   get enabled() { return this.on; }
+  levels(mix: Audio) { this.mix = mix; if (!this.c) return; const t = this.c.currentTime; this.out.gain.setTargetAtTime(mix.crowd / 80, t, .05); this.fx.gain.setTargetAtTime(mix.effects / 80, t, .05); this.voice?.level(mix.voice / 100); }
   toggle(on: boolean) { this.on = on; if (on && !this.c) this.start(); this.vol(); }
   /** Half-time keeps some crowd noise; pausing stops everything. */
-  pause(p: boolean, half = false) { this.paused = p; this.low = half; this.vol(); }
-  private vol() { if (!this.c) return; const v = !this.on || document.hidden || (this.paused && !this.low) ? 0 : this.low && this.paused ? .4 : 1; this.master.gain.setTargetAtTime(v, this.c.currentTime, .08); if (v) void this.c.resume(); }
-  private start() { try { const c = this.c = new AudioContext(); this.build(c); void c.resume(); this.vol(); } catch (e) { console.warn('No sound', e); this.c = null; } }
+  pause(p: boolean, half = false, menu = false) { this.menu = menu; if (menu) this.voice?.hush(); this.paused = p; this.low = half || menu; if (p && !half) this.voice?.hush(); this.vol(); }
+  private vol() { if (!this.c) return; const v = !this.on || document.hidden || (this.paused && !this.low) ? 0 : 1; this.dip(); this.master.gain.setTargetAtTime(v, this.c.currentTime, .08); if (v) void this.c.resume(); }
+  private start() { try { const c = this.c = new AudioContext(); this.build(c); this.voice = new Voice(c, this.master, d => { this.talk = d; this.dip(); }); this.levels(this.mix); void c.resume(); this.vol(); } catch (e) { console.warn('No sound', e); this.c = null; } }
   /** Also used by the sound check, which renders to a file instead of the speakers. */
   build(c: Ctx) {
-    const lim = c.createDynamicsCompressor(); lim.threshold.value = -10; lim.ratio.value = 8; const trim = c.createGain(); trim.gain.value = .8; lim.connect(trim); trim.connect(c.destination); this.master = c.createGain(); this.master.gain.value = 1; this.master.connect(lim); this.out = c.createGain(); this.out.connect(this.master); tapes ??= { people: murmur(c, 7, 70, 110, 330, 1), shout: murmur(c, 5, 90, 190, 480, 2.6), claps: claps(c), hiss: hiss(c, 5) }; const { people, shout } = tapes; this.noise = tapes.hiss;
+    const lim = c.createDynamicsCompressor(); lim.threshold.value = -10; lim.ratio.value = 8; const trim = c.createGain(); trim.gain.value = .8; lim.connect(trim); trim.connect(c.destination); this.master = c.createGain(); this.master.gain.value = 1; this.master.connect(lim); this.duck = c.createGain(); this.duck.connect(this.master); this.out = c.createGain(); this.out.connect(this.duck); this.fx = c.createGain(); this.fx.connect(this.master); tapes ??= { people: murmur(c, 7, 70, 110, 330, 1), shout: murmur(c, 5, 90, 190, 480, 2.6), claps: claps(c), hiss: hiss(c, 5) }; const { people, shout } = tapes; this.noise = tapes.hiss;
     const loop = (buf: AudioBuffer, type: BiquadFilterType, f: number, q: number, rate = 1) => { const s = c.createBufferSource(), b = c.createBiquadFilter(), g = c.createGain(); s.buffer = buf; s.loop = true; s.playbackRate.value = rate; b.type = type; b.frequency.value = f; b.Q.value = q; g.gain.value = 0; s.connect(b); b.connect(g); g.connect(this.out); s.start(0, Math.random() * 3); return g; };
     this.bus = { talk: loop(people, 'lowpass', 1100, .4), hush: loop(this.noise, 'bandpass', 700, .5), sing: loop(shout, 'bandpass', 620, .7, .72), clap: loop(tapes.claps, 'bandpass', 1500, .5), roar: loop(shout, 'lowpass', 2300, .3, 1.05), away: loop(shout, 'bandpass', 900, .8, .95) };
   }
@@ -71,33 +80,38 @@ export class Sound {
   ooh(byHome: boolean, t: number) { if (t < this.quiet) return; const v = this.neutral ? .35 : byHome ? .7 : .12; this.quiet = t + 1.6; this.clear(t); this.set('roar', v, t, .09); this.set('roar', .02, t + .55, .35); }
   /** A referee's whistle: two close notes with a rattling pea. */
   whistle(t: number, len: number, vol = .3) {
-    const c = this.master.context, g = c.createGain(), am = c.createGain(), lfo = c.createOscillator(), depth = c.createGain(); lfo.frequency.value = 38; depth.gain.value = .4; am.gain.value = .6; lfo.connect(depth); depth.connect(am.gain); am.connect(g); g.connect(this.master);
+    const c = this.master.context, g = c.createGain(), am = c.createGain(), lfo = c.createOscillator(), depth = c.createGain(); lfo.frequency.value = 38; depth.gain.value = .4; am.gain.value = .6; lfo.connect(depth); depth.connect(am.gain); am.connect(g); g.connect(this.fx);
     g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + .015); g.gain.setValueAtTime(vol, t + Math.max(.03, len - .04)); g.gain.linearRampToValueAtTime(0, t + len);
     for (const [f, v] of [[2750, .5], [2960, .4], [5700, .06]]) { const o = c.createOscillator(), q = c.createGain(); o.frequency.setValueAtTime(f * .93, t); o.frequency.exponentialRampToValueAtTime(f, t + .03); q.gain.value = v; o.connect(q); q.connect(am); o.start(t); o.stop(t + len + .02); } lfo.start(t); lfo.stop(t + len + .02);
   }
   /** Boot on ball, scaled by how hard it was hit and how far away it is. */
   thump(t: number, pw: number, x: number) {
-    const c = this.master.context, o = c.createOscillator(), g = c.createGain(), p = c.createStereoPanner(); p.pan.value = clamp((x - PL / 2) / PL, -.5, .5); o.frequency.setValueAtTime(190, t); o.frequency.exponentialRampToValueAtTime(65, t + .07); g.gain.setValueAtTime(.12 + .4 * pw, t); g.gain.exponentialRampToValueAtTime(.001, t + .11); o.connect(g); g.connect(p); p.connect(this.master); o.start(t); o.stop(t + .13); this.puff(t, .03, 1800, .05 + .14 * pw);
+    const c = this.master.context, o = c.createOscillator(), g = c.createGain(), p = c.createStereoPanner(); p.pan.value = clamp((x - PL / 2) / PL, -.5, .5); o.frequency.setValueAtTime(190, t); o.frequency.exponentialRampToValueAtTime(65, t + .07); g.gain.setValueAtTime(.12 + .4 * pw, t); g.gain.exponentialRampToValueAtTime(.001, t + .11); o.connect(g); g.connect(p); p.connect(this.fx); o.start(t); o.stop(t + .13); this.puff(t, .03, 1800, .05 + .14 * pw);
   }
-  private puff(t: number, len: number, f: number, vol: number) { const c = this.master.context, s = c.createBufferSource(), b = c.createBiquadFilter(), g = c.createGain(); s.buffer = this.noise; b.type = 'bandpass'; b.frequency.value = f; b.Q.value = .8; g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.001, t + len); s.connect(b); b.connect(g); g.connect(this.master); s.start(t, Math.random() * 4, len + .02); }
+  private puff(t: number, len: number, f: number, vol: number) { const c = this.master.context, s = c.createBufferSource(), b = c.createBiquadFilter(), g = c.createGain(); s.buffer = this.noise; b.type = 'bandpass'; b.frequency.value = f; b.Q.value = .8; g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.001, t + len); s.connect(b); b.connect(g); g.connect(this.fx); s.start(t, Math.random() * 4, len + .02); }
+  /** The ring of a post. */
+  private clang(t: number) { const c = this.master.context; for (const [f, v] of [[430, .3], [1130, .22], [2210, .1]]) { const o = c.createOscillator(), g = c.createGain(); o.frequency.value = f; g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(.001, t + .45); o.connect(g); g.connect(this.fx); o.start(t); o.stop(t + .5); } }
   /** Call once a frame. `lag` is how far, in seconds, the picture runs behind the match. */
   update(m: Match, lag: number) {
-    const w = this.was, r = m.restart, now = { r, flash: m.goalFlash, score: m.score[0] + m.score[1], half: m.halfTime, done: m.finished, net: m.net?.at ?? 0, shot: m.shot }; this.was = now;
+    const w = this.was, r = m.restart, now = { r, flash: m.goalFlash, score: m.score[0] + m.score[1], half: m.halfTime, half2: m.half, done: m.finished, net: m.net?.at ?? 0, shot: m.shot, so: m.so?.phase ?? '', kicks: m.kicks.length, wood: m.wood }; this.was = now;
     const live = !!this.c && this.on && this.c.state === 'running', acts: [MP, Act][] = []; for (const q of m.all()) for (const a of q.acts) if (!this.seen.has(a)) { this.seen.add(a); acts.push([q, a]); }
-    if (!w || !live) return; const t = this.c!.currentTime + .01 + lag;
+    if (m.finished && !this.tail) this.tail = window.setInterval(() => { if (this.c?.state === 'running' && this.on) this.voice?.update(m, this.c.currentTime); }, 100); // the picture stops at the final whistle, but the commentator has the last word
+    if (!live || this.menu) return; const t = this.c!.currentTime + .01 + lag; if (!w) { this.voice?.update(m, t); return; }
     for (const [q, a] of acts) if ((a.k === 'kick' || a.k === 'head') && (m.clock - a.at) * DT < .5) this.thump(t, a.k === 'head' ? a.pw * .4 : a.pw, q.x);
     if (now.net !== w.net) this.puff(t, .3, 3200, .3);
     if (now.score > w.score) { this.goal(m.lastGoal === 0, t); this.whistle(t + .9, .5, .16); }
     else if (w.shot && !m.shot && w.shot.xg > .05) this.ooh(w.shot.by.team === 0, t);
     if (r !== w.r && r && (r.type === 'free' || r.type === 'pen') && now.score === w.score) this.whistle(t, r.type === 'pen' ? .75 : .32);
     if (!r && w.r && (w.r.type === 'kickoff' || w.r.type === 'pen') && !m.finished) this.whistle(t - lag, .45);
-    if (now.half && !w.half) { this.whistle(t, .35); this.whistle(t + .5, .9); }
+    if (now.kicks > w.kicks) { const k = m.kicks[m.kicks.length - 1], home = k.team === 0; if (k.ok) { this.goal(home, t); this.quiet = t + 2.5; } else this.ooh(!home, t); }
+    if (now.so === 'set' && w.so !== 'set') this.whistle(t + .5, .4); if (now.wood !== w.wood) this.clang(t);
+    if (now.half2 !== w.half2) { this.whistle(t, .35); this.whistle(t + .5, .9); }
     if (now.done && !w.done) this.full(t);
+    this.voice?.update(m, t);
     const b = m.ball, dir = m.dir(0), deep = dir > 0 ? b.x : PL - b.x, lift = r || m.owner?.team === 1 ? 0 : clamp((deep - 68) / 30, 0, 1) * (1 - Math.abs(b.y - PW / 2) / PW); this.crowd(m.score[0], m.score[1], m.shot?.by.team === 0 ? 1 : lift, t);
   }
   private full(t: number) { this.whistle(t, .3); this.whistle(t + .45, .3); this.whistle(t + .9, 1.1); }
   /** After skipping ahead: just the final whistle, and the crowd's mood at the end. */
-  skip(m: Match) { this.was = null; this.update(m, 0); if (this.c && this.on) { const t = this.c.currentTime + .05; this.quiet = 0; this.full(t); this.crowd(m.score[0], m.score[1], 0, t); } }
-  penalty(byHome: boolean, ok: boolean) { if (!this.c || !this.on) return; const t = this.c.currentTime + .02; this.thump(t, .9, PL / 2); if (ok) { this.goal(byHome, t + .3); this.quiet = 0; } else this.ooh(!byHome, t + .3); }
-  destroy() { document.removeEventListener('visibilitychange', this.hidden); const c = this.c; this.c = null; if (c) { this.master.gain.setTargetAtTime(0, c.currentTime, .25); setTimeout(() => void c.close(), 1200); } }
+  skip(m: Match) { this.was = null; this.voice?.skip(m); this.update(m, 0); if (this.c && this.on) { const t = this.c.currentTime + .05; this.quiet = 0; this.full(t); this.crowd(m.score[0], m.score[1], 0, t); } }
+  destroy() { document.removeEventListener('visibilitychange', this.hidden); const c = this.c; this.c = null; this.voice?.stop(); clearInterval(this.tail); if (c) { this.master.gain.setTargetAtTime(0, c.currentTime, .25); setTimeout(() => void c.close(), 1200); } }
 }

@@ -2,7 +2,8 @@ import { Match, type Setup } from './engine';
 import * as M from './model';
 import type { Club, Fixture, Game, Player, Pos } from './model';
 import { clamp } from './rng';
-import { MAX_SQUAD, aiMarket, news, withRng } from './market';
+import * as K from './market';
+import { MAX_SQUAD, news, withRng } from './market';
 import { euroPlaces, leaguePrize, earn, openSeason, seedEuro, settleCups, cupWinner, trophies } from './comps';
 import { autoPick, available, makePlayer, newLedger, player, playedDiv, squad, table, tidyLineup, wageBill } from './world';
 import type { Rng } from './rng';
@@ -46,14 +47,14 @@ const LAYOFF = [1, 1, 2, 2, 3, 4, 6];
 /** Injured and banned players sit this match out. */
 function serve(g: Game, f: Fixture) { for (const p of g.players) if (p.club === f.h || p.club === f.a) { if (p.ban > 0) p.ban--; if (p.inj > 0) p.inj--; } }
 export function applyMatch(g: Game, f: Fixture, m: Match) {
-  f.hg = m.score[0]; f.ag = m.score[1]; if (m.pens) f.pens = m.pens;
+  f.hg = m.score[0]; f.ag = m.score[1]; if (m.extra) f.aet = true; if (m.pens) f.pens = m.pens;
   if (f.h === g.user || f.a === g.user) f.scorers = m.events.filter(e => e.kind === 'goal').map(e => ({ c: e.team === 0 ? f.h : f.a, p: e.pid!, m: e.min }));
   serve(g, f);
   withRng(g, r => {
     for (const q of m.everyone()) {
       const p = q.p, s = p.stats;
       if (q.mins > 20) { s.rating = (s.rating * s.apps + q.rating) / (s.apps + 1); s.apps++; p.form = p.form * .7 + clamp(q.rating, 5, 9) * .3; }
-      s.goals += q.goals; s.assists += q.assists; s.yellow += q.yellow; p.fit = q.energy; if (f.kind === 'L') { s.lg += q.goals; s.la += q.assists; }
+      s.goals += q.goals; s.assists += q.assists; s.yellow += q.yellow; p.fit = Math.max(15, q.energy - (q.knock ? 8 : 0)); if (f.kind === 'L') { s.lg += q.goals; s.la += q.assists; }
       if (q.red) { s.red++; p.ban = q.yellow > 1 ? 1 : 2; }
       if (q.hurt) { p.inj = r.pick(LAYOFF); if (p.club === g.user) news(g, 'warn', `${p.name} is injured and will miss ${p.inj} ${p.inj === 1 ? 'match' : 'matches'}.`); }
     }
@@ -78,7 +79,9 @@ export function quickResult(g: Game, f: Fixture) {
   withRng(g, r => {
     const cs = [g.clubs[f.h], g.clubs[f.a]], d = strength(g, cs[0]) - strength(g, cs[1]), base = f.neutral ? [1.04, 1.04] : [1.099, .989];
     const po = (l: number) => { let k = 0, p = r.next(); const e = Math.exp(-l); while (p > e) { p *= r.next(); k++; } return k; };
-    const sc = [po(base[0] * Math.exp(.0356 * d)), po(base[1] * Math.exp(-.0356 * d))]; f.hg = sc[0]; f.ag = sc[1];
+    const sc = [po(base[0] * Math.exp(.0356 * d)), po(base[1] * Math.exp(-.0356 * d))];
+    if (M.isKnockout(f) && sc[0] === sc[1]) { f.aet = true; sc[0] += po(base[0] * Math.exp(.0356 * d) / 3); sc[1] += po(base[1] * Math.exp(-.0356 * d) / 3); } // 30 more minutes
+    f.hg = sc[0]; f.ag = sc[1];
     if (M.isKnockout(f) && sc[0] === sc[1]) { const w = r.chance(.5), lose = r.pick([2, 3, 3, 4, 4]), win = lose === 2 ? 4 : lose + 1; f.pens = w ? [win, lose] : [lose, win]; }
     cs.forEach((c, t) => {
       const xi = c.lineup.flatMap((id, i) => id ? [{ p: player(g, id), pos: M.slotPos(c.tactic, i) }] : []); if (!xi.length) return;
@@ -90,7 +93,7 @@ export function quickResult(g: Game, f: Fixture) {
       const off = new Set(r.shuffle(xi.filter(q => q.pos !== 'GK')).slice(0, 4).map(q => q.p)), on = c.bench.map(id => player(g, id)).filter(p => p && p.pos !== 'GK').slice(0, 4);
       for (const { p, pos } of xi) {
         const s = p.stats, v = clamp(rate.get(p)!, 4, 10); s.rating = (s.rating * s.apps + v) / (s.apps + 1); s.apps++; p.form = p.form * .7 + clamp(v, 5, 9) * .3;
-        p.fit = Math.max(20, p.fit - (pos === 'GK' ? 8 : 39 * (1.65 - p.a.sta / 100) * (off.has(p) ? .7 : 1)));
+        p.fit = Math.max(20, p.fit - (pos === 'GK' ? 8 : 39 * (1.65 - p.a.sta / 100) * (off.has(p) ? .7 : 1) * (f.aet ? 1.25 : 1)));
         if (r.chance(.084)) s.yellow++; if (r.chance(.0044)) { s.red++; p.ban = r.int(1, 2); } if (r.chance(.0118)) p.inj = r.pick(LAYOFF);
       }
       for (const p of on) { const s = p.stats; s.rating = (s.rating * s.apps + 6.5) / (s.apps + 1); s.apps++; p.fit = Math.max(20, p.fit - 12); }
@@ -102,9 +105,18 @@ export const todays = (g: Game) => g.fixtures.filter(f => f.step === g.step && f
 /** Everything still to be played today, worked out instantly. */
 export function playRest(g: Game) { for (const f of todays(g)) quickResult(g, f); }
 
-/** Finish the current date and move to the next one. All of this date's fixtures must have results. */
+/** Let one day pass while the transfer window is open. The day after the last one is the next match day. */
+export function nextDay(g: Game): K.Alert[] {
+  if ((g.day ?? 0) + 1 >= M.daysIn(g.step)) return nextStep(g);
+  g.day = (g.day ?? 0) + 1; return K.marketDay(g);
+}
+/** Finish the current date and move to the next one in the calendar, playing out any days in between. All of this date's fixtures must have results. */
 export function advance(g: Game) {
   if (g.step >= M.LAST_STEP) return;
+  const s = g.step; if (!M.windowOpen(s)) { nextStep(g); return; }
+  while (g.step === s) nextDay(g);
+}
+function nextStep(g: Game): K.Alert[] {
   settleCups(g);
   for (const c of g.clubs) {
     const tv = tvPerStep(c), w = wagesPerStep(g, c.id); c.balance += tv - w;
@@ -112,12 +124,13 @@ export function advance(g: Game) {
   }
   for (const p of g.players) p.fit = Math.min(100, p.fit + 24 + p.a.sta * .12);
   const was = M.windowOpen(g.step);
-  g.step++;
+  g.step++; g.day = 0; let alerts: K.Alert[] = [];
   const now = M.windowOpen(g.step);
-  if (now) { if (!was) news(g, 'info', `The ${now.toLowerCase()} transfer window is open.`); aiMarket(g); }
-  else { if (was) { g.offers = []; g.talks = {}; news(g, 'info', `The ${was.toLowerCase()} transfer window has closed.`); } readyClubs(g); }
+  if (now) { if (!was) news(g, 'info', `The ${now.toLowerCase()} transfer window is open.`); alerts = K.marketDay(g); }
+  else { if (was) { g.offers = []; g.talks = {}; g.bids = []; news(g, 'info', `The ${was.toLowerCase()} transfer window has closed.`); } readyClubs(g); }
   tidyLineup(g, g.clubs[g.user]);
   if (g.step === M.LAST_STEP) endSeason(g);
+  return alerts;
 }
 
 /** Whole-number changes that average out to d, so small yearly changes still show up. */
@@ -182,13 +195,13 @@ export function endSeason(g: Game) {
   g.review = rv;
 }
 /** The first season of a new game. */
-export function beginGame(g: Game) { seedEuro(g); openSeason(g); aiMarket(g); news(g, 'info', `Welcome to ${g.clubs[g.user].name}. The summer transfer window is open.`); }
+export function beginGame(g: Game) { seedEuro(g); openSeason(g); K.marketDay(g); news(g, 'info', `Welcome to ${g.clubs[g.user].name}. The summer transfer window is open.`); }
 export function startNextSeason(g: Game) {
-  g.year++; g.step = 0; g.review = null; g.offers = []; g.talks = {}; g.ledger = newLedger(); g.euro = g.nextEuro;
+  g.year++; g.step = 0; g.day = 0; g.review = null; g.offers = []; g.bids = []; g.talks = {}; g.ledger = newLedger(); g.euro = g.nextEuro;
   for (const p of g.players) p.stats = M.freshStats();
   openSeason(g);
   news(g, 'info', 'A new season begins. The summer transfer window is open.');
-  aiMarket(g); tidyLineup(g, g.clubs[g.user]);
+  K.marketDay(g); tidyLineup(g, g.clubs[g.user]);
 }
 
 // ---------- what the rest of the season should bring in

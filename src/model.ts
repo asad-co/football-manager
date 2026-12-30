@@ -134,16 +134,23 @@ export interface Fixture {
   step: number; kind: Kind;
   div: number;          // L and C: division 0-9. S: country 0-4. E: competition 0-2
   rd: number;           // L: round 1-22. C: 0-3. E: 0-4 group rounds, 5 quarter-final, 6 semi-final, 7 final
-  grp?: number; h: number; a: number; neutral?: boolean; hg?: number; ag?: number; pens?: number[]; att?: number; scorers?: { c: number; p: number; m: number }[];
+  grp?: number; h: number; a: number; neutral?: boolean; hg?: number; ag?: number; /** Decided in or after extra time. */ aet?: boolean; pens?: number[]; att?: number; scorers?: { c: number; p: number; m: number }[];
 }
-export interface Offer { id: number; player: number; from: number; fee: number; max: number }
-export interface News { step: number; year: number; text: string; kind: 'info' | 'deal' | 'match' | 'warn' }
+export interface Offer { id: number; player: number; from: number; fee: number; max: number; /** Day of the season on which it lapses. */ until?: number }
+/** Your bid for a player. Clubs take a day or more to answer. */
+export interface Bid { player: number; club: number; fee: number; due: number; state: 'sent' | 'accepted' | 'counter' | 'rejected'; ask?: number }
+export interface News { day?: number; step: number; year: number; text: string; kind: 'info' | 'deal' | 'match' | 'warn' }
 export interface Ledger { gate: number; tv: number; prize: number; sales: number; buys: number; wages: number }
-export interface Settings { matchMinutes: 3 | 5 | 10 | 20; names: boolean; autoSubs: boolean; sound?: boolean; view?: '2d' | 'tv' | 'close' | 'behind' | 'top' }
+export interface Settings { matchMinutes: 3 | 5 | 10 | 20; names: boolean; autoSubs: boolean; sound?: boolean; audio?: Audio; /** Whether the side panel is open during a match. */ panel?: boolean; view?: '2d' | 'tv' | 'close' | 'behind' | 'top' }
+/** Loudness of each kind of match sound, 0 to 100. */
+export interface Audio { crowd: number; effects: number; voice: number }
+export const AUDIO: Audio = { crowd: 80, effects: 80, voice: 100 };
 export interface Prize { step: number; label: string; amount: number }
 export interface Season { year: number; champ: number[]; userPos: number; userDiv: number; top: { name: string; goals: number; club: string }; cups?: number[]; euro?: number[]; won?: string[]; prize?: number }
 export interface Game {
   version: 2; seed: number; year: number; step: number; user: number;
+  /** Days since this step's date. Only transfer windows are played day by day. */
+  day?: number; bids?: Bid[];
   clubs: Club[]; players: Player[]; nextId: number; fixtures: Fixture[];
   news: News[]; offers: Offer[]; talks: Record<number, { bids: number; blocked: boolean }>;
   ledger: Ledger; prizes: Prize[]; settings: Settings;
@@ -192,14 +199,19 @@ const DAYS: Date[] = [];
   });
 }
 export const windowOpen = (s: number) => PLAN[s] === 's' ? 'Summer' : PLAN[s] === 'w' ? 'Winter' : null;
-export const windowWeek = (s: number) => { const k = PLAN[s], a = PLAN.indexOf(k); return { week: s - a + 1, of: PLAN.lastIndexOf(k) - a + 1 }; };
 export const kindAt = (s: number): Kind | null => 'LCSE'.includes(PLAN[s]) ? PLAN[s] as Kind : null;
 /** Every date on which a kind of match is played, in order. */
 export const stepsOf = (k: Kind) => [...PLAN].flatMap((c, i) => c === k ? [i] : []);
 export const LEAGUE_STEPS = stepsOf('L'), CUP_STEPS = stepsOf('C'), EURO_STEPS = stepsOf('E'), SUPER_STEP = stepsOf('S')[0];
-export function dateOf(g: Game, s = g.step) {
-  const d = DAYS[s]; return new Date(g.year + d.getFullYear() - 2000, d.getMonth(), d.getDate()).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
-}
+const gap = (a: number, b: number) => Math.round((DAYS[b].getTime() - DAYS[a].getTime()) / 864e5);
+/** Days from one date in the calendar to the next. */
+export const daysIn = (s: number) => gap(s, s + 1);
+/** Days since the season began. */
+export const dayNo = (g: Game) => gap(0, g.step) + (g.day ?? 0);
+/** Days until the window shuts, which is the next match day. 1 means deadline day. */
+export const daysLeft = (g: Game) => { let e = g.step; while (windowOpen(e)) e++; return gap(0, e) - dayNo(g); };
+export const dayDate = (year: number, s: number, day = 0) => { const d = DAYS[s]; return new Date(year + d.getFullYear() - 2000, d.getMonth(), d.getDate() + day); };
+export function dateOf(g: Game, s?: number) { return dayDate(g.year, s ?? g.step, s === undefined ? g.day : 0).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }); }
 export const money = (n: number) => {
   const a = Math.abs(n), s = n < 0 ? '−' : '';
   return s + '£' + (a >= 1e6 ? (a / 1e6).toFixed(a >= 1e8 ? 0 : 1) + 'M' : a >= 1000 ? (a / 1000).toFixed(a >= 1e5 ? 0 : 1).replace('.0', '') + 'K' : Math.round(a));

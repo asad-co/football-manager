@@ -7,6 +7,15 @@ An offline, single-player football manager. Every player, club, nation and leagu
     npm install      # first time only
     npm start        # builds, then opens http://localhost:5180
 
+During a match:
+
+| Key | |
+| --- | --- |
+| Space | Pause and continue |
+| C | Next camera |
+| T | Show or hide commentary, tactics, subs and stats |
+| Esc | Menu: speed, camera, sound, skip to the end |
+
 Saves live in your browser's storage for that address, so keep using the same browser.
 
 ## How it fits together
@@ -24,6 +33,7 @@ Saves live in your browser's storage for that address, so keep using the same br
 | `src/ui/pitch3d.ts` | The 3D match view (three.js). It only draws, so it can't change a result |
 | `src/ui/officials.ts` | Referee, assistants and fourth official: where they run and what they signal |
 | `src/ui/sound.ts` | Crowd, whistles and kicks, all generated in the browser |
+| `src/ui/voice.ts`, `src/ui/lines.ts` | The commentator: what to say and when. Plays the recordings in `public/voice` |
 | `src/ui/moves.ts` | How bodies move in 3D: running styles, kicks, headers, tackles, falls, throw-ins, saves |
 | `src/main.ts`, `src/ui/` | Screens and the live match view |
 
@@ -37,3 +47,7 @@ Saves live in your browser's storage for that address, so keep using the same br
     npx tsx scripts/calib.ts      # fits the quick results to the match engine
 
 Each uses several CPU cores and takes about a minute. Set `N` or `LANES` to change the sample size or core count.
+
+## Commentary recordings
+
+`public/voice` holds a recording of every line, club and surname, made in advance with the Kokoro voice model (Apache 2.0), so the game needs no internet or speech software. If you change `src/ui/lines.ts`, or any club or surname, make them again: see `scripts/voice/make.mjs`. A name without a recording is skipped, not mispronounced.

@@ -12,11 +12,13 @@ export const NATIONS: Nation[] = [
   { name: 'Hanari', first: s('Ren Haru Kaito Sora Jin Min Tae Daichi Riku Joon Shin Yuto'), a: s('Kuro Taka Mori Haya Sana Ishi Naka Fuji Oka Shira Mina'), b: s('mori zawa hara tani shiro nabe kura zaki no gawa') },
   { name: 'Zahran', first: s('Karim Yasin Samir Nabil Tariq Rayan Farid Hadi Zain Omar Bilal Idir'), a: s('Ben El Bou Ait Al Has Mah Dar'), b: s('karoui madhi zarif naceri tabari halim rashad ghazi souri') },
 ];
+const join = (a: string, b: string, apart: boolean) => apart ? a + ' ' + b[0].toUpperCase() + b.slice(1) : a + (a.slice(-1) === b[0] && 'aeiou'.includes(b[0]) ? b.slice(1) : b);
+/** Every surname a player can have. The commentator has a recording of each. */
+export const surnames = () => [...new Set(NATIONS.flatMap(n => n.a.flatMap(a => n.b.flatMap(b => n.name === 'Zahran' && a.length <= 3 ? [join(a, b, false), join(a, b, true)] : [join(a, b, false)]))))];
 export function makeName(r: Rng, home = 'Albermoor'): { name: string; nat: string } {
   const n = r.chance(.45) ? NATIONS.find(x => x.name === home)! : r.pick(NATIONS);
   const a = r.pick(n.a), b = r.pick(n.b);
-  const sep = n.name === 'Zahran' ? (a.length <= 3 && r.chance(.6) ? ' ' : '') : '';
-  const last = sep ? a + ' ' + b[0].toUpperCase() + b.slice(1) : a + (a.slice(-1) === b[0] && 'aeiou'.includes(b[0]) ? b.slice(1) : b);
+  const last = join(a, b, n.name === 'Zahran' && a.length <= 3 && r.chance(.6));
   return { name: r.pick(n.first) + ' ' + last, nat: n.name };
 }
 // name, short, code, colours, reputation, stadium, capacity, favourite formation, style

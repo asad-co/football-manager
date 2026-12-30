@@ -8,7 +8,7 @@ const STARTERS: Record<Pos, number> = { GK: 1, CB: 2, FB: 2, DM: 1, CM: 2, AM: 1
 export const MAX_SQUAD = 30, MIN_SQUAD = 15;
 
 export function withRng<X>(g: Game, f: (r: Rng) => X): X { const r = new Rng(g.seed); const x = f(r); g.seed = r.s; return x; }
-export const news = (g: Game, kind: News['kind'], text: string) => { g.news.unshift({ step: g.step, year: g.year, text, kind }); g.news.length = Math.min(g.news.length, 120); };
+export const news = (g: Game, kind: News['kind'], text: string) => { g.news.unshift({ step: g.step, day: g.day, year: g.year, text, kind }); g.news.length = Math.min(g.news.length, 120); };
 const wobble = (p: Player) => ((p.id * 7919) % 100) / 100;
 
 /** What the owning club wants for a player. */
@@ -37,20 +37,36 @@ export function buyBlock(g: Game, p: Player): string | null {
   if (g.talks[p.id]?.blocked) return 'Talks have broken down until the next window.';
   return refusal(p, c);
 }
-export function bid(g: Game, p: Player, fee: number): { r: 'accept' | 'counter' | 'reject'; ask: number } {
-  const ask = askPrice(g, p), t = (g.talks[p.id] ??= { bids: 0, blocked: false });
-  if (fee >= ask * .98) return { r: 'accept', ask };
-  if (++t.bids >= 4) { t.blocked = true; return { r: 'reject', ask }; }
-  return { r: fee >= ask * .72 ? 'counter' : 'reject', ask };
+/** Something that happened today that the manager should hear about. `mine` marks an answer to one of your own bids. */
+export interface Alert { text: string; player: number; mine: boolean }
+export const bidFor = (g: Game, id: number) => g.bids?.find(b => b.player === id);
+export const dropBid = (g: Game, id: number) => { g.bids = (g.bids ?? []).filter(b => b.player !== id); };
+/** Send a bid. The club answers in one to three days, or at once on deadline day. */
+export function sendBid(g: Game, p: Player, fee: number): M.Bid {
+  dropBid(g, p.id); const left = M.daysLeft(g), b: M.Bid = { player: p.id, club: p.club!, fee, due: M.dayNo(g) + Math.min(left - 1, withRng(g, r => r.int(1, 3))), state: 'sent' };
+  g.bids!.push(b); if (left <= 1) answerBid(g, b); return b;
+}
+function answerBid(g: Game, b: M.Bid): string {
+  const p = player(g, b.player), club = g.clubs[b.club].name, ask = askPrice(g, p), t = (g.talks[p.id] ??= { bids: 0, blocked: false }); b.ask = ask;
+  if (b.fee >= ask * .98) { b.state = 'accepted'; return `${club} accept your ${M.money(b.fee)} offer for ${p.name}. Agree wages to finish the deal.`; }
+  if (++t.bids >= 4) t.blocked = true;
+  if (t.blocked || b.fee < ask * .72) { b.state = 'rejected'; return t.blocked ? `${club} have ended talks over ${p.name}.` : `${club} turn down ${M.money(b.fee)} for ${p.name}. That's well short of what they want.`; }
+  b.state = 'counter'; return `${club} want ${M.money(ask)} for ${p.name}. You offered ${M.money(b.fee)}.`;
+}
+/** Agree to the price a club has named. */
+export function meetPrice(g: Game, id: number): string | null {
+  const b = bidFor(g, id); if (!b || b.state !== 'counter') return 'That price is no longer on offer.';
+  if (b.ask! > g.clubs[g.user].balance) return `You only have ${M.money(g.clubs[g.user].balance)}.`;
+  b.fee = b.ask!; b.state = 'accepted'; return null;
 }
 export function signPlayer(g: Game, p: Player, fee: number, wage: number): string | null {
   const c = g.clubs[g.user], stop = buyBlock(g, p);
   if (stop) return stop;
   if (fee > c.balance) return `You only have ${M.money(c.balance)}.`;
   if (wageBill(g, c.id) + wage > c.wageCap) return `That would break your ${M.money(c.wageCap)} a week wage cap.`;
-  if (fee < askPrice(g, p) * .98) return 'The fee has not been agreed.';
+  const b = bidFor(g, p.id); if (p.club !== null && (b?.state !== 'accepted' || b.fee !== fee)) return 'The fee has not been agreed.';
   if (wage < wageDemand(g, p, c)) return 'The wage has not been agreed.';
-  move(g, p, c.id, fee, wage);
+  move(g, p, c.id, fee, wage); dropBid(g, p.id);
   return null;
 }
 export function move(g: Game, p: Player, to: number, fee: number, wage: number) {
@@ -86,13 +102,15 @@ export function answerOffer(g: Game, id: number, act: 'accept' | 'reject' | 'rai
 
 /** A player's level for squad planning: clubs look to replace ageing starters before they fade. */
 const planned = (p: Player) => M.ovr(p) - Math.max(0, p.age - 31) * 1.2;
-/** One round of AI transfer activity plus fresh offers for the user's players. Every club fills gaps first, then upgrades its weakest position. */
-export function aiMarket(g: Game) {
+/** One day of the transfer window: some AI clubs do business, your bids are answered and offers come in for your players. Every club acts once between two dates in the calendar, filling gaps first and then upgrading its weakest position. */
+export function marketDay(g: Game): Alert[] {
+  const alerts: Alert[] = [], today = g.day ?? 0, n = M.daysIn(g.step), now = M.dayNo(g), touched = new Set<number>(); g.bids ??= [];
   withRng(g, r => {
     const squads = new Map<number, Player[]>(g.clubs.map(c => [c.id, []])), pool = Object.fromEntries(M.POSITIONS.map(p => [p, [] as { p: Player; o: number }[]])) as Record<Pos, { p: Player; o: number }[]>;
-    for (const p of g.players) { if (p.club !== null) squads.get(p.club)!.push(p); if (p.club !== g.user) pool[p.pos].push({ p, o: M.ovr(p) }); }
+    const agreed = new Set(g.bids!.filter(b => b.state === 'accepted').map(b => b.player)); // nobody can snatch a player once you have a deal
+    for (const p of g.players) { if (p.club !== null) squads.get(p.club)!.push(p); if (p.club !== g.user && !agreed.has(p.id)) pool[p.pos].push({ p, o: M.ovr(p) }); }
     const deals = M.windowOpen(g.step) === 'Summer' ? 2 : 1;
-    for (const c of r.shuffle(g.clubs.filter(c => c.id !== g.user))) for (let n = 0; n < deals; n++) {
+    for (const c of r.shuffle(g.clubs.filter(c => c.id !== g.user && (c.id * 31 + g.step * 17 + g.year) % n === today))) for (let n = 0; n < deals; n++) {
       const mine = squads.get(c.id)!;
       for (const p of mine) p.listed = mine.length > 24 ? mine.filter(q => q.pos === p.pos && M.ovr(q) > M.ovr(p)).length >= DEPTH[p.pos] : p.listed && mine.length > 21;
       if (mine.length > 27) break;
@@ -114,17 +132,25 @@ export function aiMarket(g: Game) {
         if (best) break;
       }
       if (!best) break;
-      if (best.p.club !== null) { const s = squads.get(best.p.club)!; s.splice(s.indexOf(best.p), 1); }
-      mine.push(best.p); move(g, best.p, c.id, best.fee, best.wage);
+      if (best.p.club !== null) { const s = squads.get(best.p.club)!; s.splice(s.indexOf(best.p), 1); touched.add(best.p.club); }
+      mine.push(best.p); touched.add(c.id); move(g, best.p, c.id, best.fee, best.wage);
     }
-    // offers for the user's players
-    g.offers = [];
+    // offers for the user's players, spread over the days
+    for (const o of g.offers) o.until ??= now + 7;
+    g.offers = g.offers.filter(o => o.until! > now);
     for (const p of squad(g, g.user)) {
-      if (!r.chance(p.listed ? .6 : .045)) continue;
+      if (g.offers.some(o => o.player === p.id) || !r.chance(1 - (1 - (p.listed ? .6 : .045)) ** (1 / n))) continue;
       const v = M.value(p), fee = M.nice(v * (p.listed ? r.range(.72, 1.02) : r.range(.95, 1.3)));
       const buyers = g.clubs.filter(c => c.id !== g.user && c.balance * .8 > fee && Math.abs(M.ovr(p) - c.rep) < 9 && squads.get(c.id)!.length < 28);
-      if (buyers.length) { const b = r.pick(buyers); g.offers.push({ id: g.nextId++, player: p.id, from: b.id, fee, max: Math.min(b.balance, fee * r.range(1, 1.28)) }); news(g, 'deal', `${b.name} offer ${M.money(fee)} for ${p.name}.`); }
+      if (buyers.length) { const b = r.pick(buyers), text = `${b.name} offer ${M.money(fee)} for ${p.name}.`; g.offers.push({ id: g.nextId++, player: p.id, from: b.id, fee, max: Math.min(b.balance, fee * r.range(1, 1.28)), until: now + 7 }); news(g, 'deal', text); alerts.push({ text, player: p.id, mine: false }); }
     }
   });
-  for (const c of g.clubs) if (c.id !== g.user) autoPick(g, c);
+  // answers to your bids
+  for (const b of [...g.bids]) {
+    const p = player(g, b.player);
+    if (!p || p.club !== b.club) { dropBid(g, b.player); const text = p?.club != null ? `${p.name} has joined ${g.clubs[p.club].name} instead. Your offer is off.` : 'A player you bid for is no longer available.'; news(g, 'deal', text); alerts.push({ text, player: p ? b.player : 0, mine: true }); }
+    else if (b.state === 'sent' && b.due <= now) { const text = answerBid(g, b); news(g, 'deal', text); alerts.push({ text, player: b.player, mine: true }); }
+  }
+  for (const id of touched) autoPick(g, g.clubs[id]);
+  return alerts;
 }

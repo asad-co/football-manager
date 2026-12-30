@@ -19,6 +19,11 @@ export class Officials {
       if (r) { const offside = m.offsides > this.offs, flag = offside || r.type === 'corner' || r.type === 'goalkick' ? (r.x > PL / 2 ? 1 : 2) : r.type === 'throw' ? (r.y < PW / 2 ? 1 : 2) : 0; this.call = { at: m.clock, type: r.type, dir: m.dir(r.team), flag, x: r.x, y: r.y, offside }; }
       this.was = r; this.offs = m.offsides;
     }
+    if (m.so) { // shoot-out: referee beside the spot, one assistant on the goal line, the others at halfway
+      const d = m.so.goal ? 1 : -1, g = m.so.goal, near2 = d > 0 ? far : near, rest = d > 0 ? near : far; this.call = null; for (const o of this.all) { o.sign = ''; o.aim = null; }
+      this.go(ref, g - d * 9, PW / 2 + 8, 5, m); this.go(near2, g + d * .6, PW / 2 + 9.2, 5); this.go(rest, PL / 2 - d * 3, PW / 2 + (d > 0 ? 22 : -22), 5, m); this.go(fourth, GATE[0] - 4, PW + 2.6, 2);
+      if (m.so.phase === 'set' && m.so.t > .4) { ref.sign = 'whistle'; } return;
+    }
     const c = this.call, t = c ? (m.clock - c.at) * DT : 99, k = m.booking, kt = k ? (m.clock - k.at) * DT : 0;
     // referee: follow play from about ten metres, on the side away from the nearer assistant
     let tx: number, ty: number, top = 6.6; const lean = clamp((b.x - PL / 2) / 18, -1, 1);

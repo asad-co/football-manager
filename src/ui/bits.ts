@@ -36,3 +36,14 @@ export const SLIDERS: [keyof M.Sliders, string, string[]][] = [
   ['passing', 'Passing', ['Very short', 'Short', 'Mixed', 'Direct', 'Very direct']],
 ];
 export const sliders = (t: M.Sliders, act: string) => SLIDERS.map(([k, n, l]) => `<label class="slider"><span>${n}</span><output>${l[t[k] - 1]}</output><input type="range" min="1" max="5" value="${t[k]}" data-${act}="${k}"></label>`).join('');
+const PARTS: [keyof M.Audio, string][] = [['crowd', 'Crowd'], ['effects', 'Whistles and kicks'], ['voice', 'Commentary']];
+const loud = (v: number) => v ? v + '%' : 'Off';
+/** The sound switch and the three volume sliders, used in Settings and during a match. */
+export const audioPanel = (s: M.Settings) => `<div class="audio"><label class="chk"><input type="checkbox" data-snd="all" ${s.sound !== false ? 'checked' : ''}> Match sound</label>${PARTS.map(([k, n]) => `<label class="slider"><span>${n}</span><output>${loud((s.audio ?? M.AUDIO)[k])}</output><input type="range" min="0" max="100" step="5" value="${(s.audio ?? M.AUDIO)[k]}" data-snd="${k}" ${s.sound !== false ? '' : 'disabled'}></label>`).join('')}</div>`;
+/** Handle a change in that panel. Returns false if it was something else. */
+export function audioInput(s: M.Settings, i: HTMLInputElement) {
+  const k = i.dataset.snd; if (!k) return false;
+  if (k === 'all') { s.sound = i.checked; i.closest('.audio')!.querySelectorAll<HTMLInputElement>('[type=range]').forEach(r => (r.disabled = !i.checked)); }
+  else { s.audio = { ...(s.audio ?? M.AUDIO), [k]: +i.value }; i.parentElement!.querySelector('output')!.textContent = loud(+i.value); }
+  return true;
+}

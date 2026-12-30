@@ -12,8 +12,26 @@ export const zoneKey = (d: number) => `<p class="key">${M.tierOf(d) ? '<i class=
 export function tableHtml(g: Game, rows: Row[], off: number, d: number | null, small = false, through = 0) {
   return `<table class="lg"><thead><tr><th></th><th>Club</th><th>P</th>${small ? '' : '<th>W</th><th>D</th><th>L</th><th>GF</th><th>GA</th>'}<th>GD</th><th>Pts</th>${small ? '' : '<th>Form</th>'}</tr></thead><tbody>${rows.map((r, i) => `<tr class="${r.club === g.user ? 'me' : ''} ${d === null ? (i < through ? 'up' : '') : zone(d, i + off)}"><td>${i + off + 1}</td><td>${clubLine(g, r.club)}</td><td>${r.p}</td>${small ? '' : `<td>${r.w}</td><td>${r.d}</td><td>${r.l}</td><td>${r.gf}</td><td>${r.ga}</td>`}<td>${r.gf - r.ga > 0 ? '+' : ''}${r.gf - r.ga}</td><td><b>${r.pts}</b></td>${small ? '' : `<td class="form">${r.form.slice(-5).map(x => `<i class="${x}">${x}</i>`).join('')}</td>`}</tr>`).join('')}</tbody></table>`;
 }
-const pens = (f: Fixture) => f.pens ? `<small>${f.pens[0]}–${f.pens[1]} pens</small>` : '';
+const pens = (f: Fixture) => f.pens ? `<small>${f.pens[0]}–${f.pens[1]} pens</small>` : f.aet ? '<small>extra time</small>' : '';
 export const resultList = (g: Game, fs: Fixture[]) => `<ul class="res">${fs.map(f => `<li class="${f.h === g.user || f.a === g.user ? 'me' : ''}"><span>${clubLine(g, f.h)}</span><b>${M.scoreText(f)}${pens(f)}</b><span>${clubLine(g, f.a)}</span></li>`).join('')}</ul>`;
+
+/** Whether you are at home, from your side of the fixture. */
+export const venue = (g: Game, f: Fixture) => f.neutral ? 'Neutral' : f.h === g.user ? 'Home' : 'Away';
+export const venueLine = (g: Game, f: Fixture) => f.neutral ? 'You play on neutral ground' : f.h === g.user ? `You play at home, at ${g.clubs[f.h].stadium}` : `You play away, at ${g.clubs[f.a === g.user ? f.h : f.a].stadium}`;
+export const venueTag = (g: Game, f: Fixture) => `<span class="ven ${venue(g, f).toLowerCase()}">${venue(g, f)}</span>`;
+// ---------- fixtures
+export function fixturesPage(g: Game) {
+  const mine = g.fixtures.filter(f => f.h === g.user || f.a === g.user).sort((a, b) => a.step - b.step), left = mine.filter(f => f.hg === undefined), done = mine.filter(f => f.hg !== undefined).reverse(), place = new Map<number, number>(), pd = playedDiv(g, g.user);
+  const t = table(g, pd); if (t.some(r => r.p)) t.forEach((r, i) => place.set(r.club, i + 1));
+  const day = (f: Fixture) => M.dayDate(g.year, f.step).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }), opp = (f: Fixture) => f.h === g.user ? f.a : f.h;
+  const row = (f: Fixture, next: boolean) => {
+    const o = opp(f), us = f.h === g.user ? f.hg! : f.ag!, them = f.h === g.user ? f.ag! : f.hg!, w = M.winner(f), r = w === g.user ? 'W' : w === null ? 'D' : 'L';
+    return `<tr class="${next ? 'me' : ''}"><td>${day(f)}${next ? ' <small>Next</small>' : ''}</td><td>${venueTag(g, f)}</td><td>${clubLine(g, o)}${f.hg === undefined && place.has(o) ? ` <small>${ord(place.get(o)!)}</small>` : ''}</td><td>${M.compName(f)}<small> ${M.roundName(f).toLowerCase()}</small></td>${f.hg === undefined ? '' : `<td class="form"><i class="${r}">${r}</i> <b>${us}–${them}</b>${f.pens ? ` <small>${f.h === g.user ? f.pens.join('–') : [...f.pens].reverse().join('–')} pens</small>` : f.aet ? ' <small>extra time</small>' : ''}</td>`}</tr>`;
+  };
+  const head = (res: boolean) => `<thead><tr><th>Date</th><th>Where</th><th>Opponent</th><th>Competition</th>${res ? '<th>Result</th>' : ''}</tr></thead>`;
+  return `<h2>Fixtures <small>${left.length} to play, ${done.length} played</small></h2><div class="grid"><section class="scroll"><h3>Coming up</h3>${left.length ? `<table class="lg fx">${head(false)}<tbody>${left.map((f, i) => row(f, i === 0)).join('')}</tbody></table><p class="hint">Later cup rounds are added here once you reach them.</p>` : '<p class="hint">No matches left this season.</p>'}</section>
+  <section class="scroll"><h3>Results <small>your goals first</small></h3>${done.length ? `<table class="lg fx">${head(true)}<tbody>${done.map(f => row(f, false)).join('')}</tbody></table>` : '<p class="hint">You haven\'t played yet.</p>'}</section></div>`;
+}
 
 // ---------- cups
 export type CupPick = { kind: 'C' | 'S' | 'E'; div: number };
@@ -26,7 +44,7 @@ export function cupsPage(g: Game, pick: CupPick, country: number) {
   const bracket = (rounds: [string, number, number][]) => `<section class="wide"><div class="rounds r${rounds.length}">${rounds.map(([n, step, rd]) => `<div><h4>${n} <small>${M.dateOf(g, step)}</small></h4>${ties(fs.filter(f => f.rd === rd), 'Not drawn yet.')}</div>`).join('')}</div></section>`;
   if (pick.kind === 'S') return top + head + `<div class="grid"><section><h4>One match, neutral ground <small>${M.dateOf(g, M.SUPER_STEP)}</small></h4>${ties(fs, `The winners of the ${M.cupName(pick.div * 2)} and the ${M.cupName(pick.div * 2 + 1)} meet here.`)}</section></div>`;
   if (!fs.length) return top + head + '<p class="hint">There are no matches in this competition this season. It starts next summer.</p>';
-  if (pick.kind === 'C') return top + head + `<div class="grid">${bracket(M.CUP_ROUNDS.map((n, i) => [n, M.CUP_STEPS[i], i]))}</div><p class="hint">For the 12 clubs in the ${M.DIVS[pick.div]}. The four with the best reputation skip the first round. Level matches go straight to penalties.</p>`;
+  if (pick.kind === 'C') return top + head + `<div class="grid">${bracket(M.CUP_ROUNDS.map((n, i) => [n, M.CUP_STEPS[i], i]))}</div><p class="hint">For the 12 clubs in the ${M.DIVS[pick.div]}. The four with the best reputation skip the first round. Level matches go to 30 minutes of extra time, then penalties.</p>`;
   const mine = fs.filter(f => f.rd < 5 && (f.h === g.user || f.a === g.user));
   return top + head + `<div class="grid three">${[0, 1, 2].map(i => `<section><h3>Group ${'ABC'[i]}</h3>${tableHtml(g, groupTable(g, pick.div, i), 0, null, true, 2)}</section>`).join('')}</div><div class="grid">${bracket([5, 6, 7].map(rd => [M.euroRound(rd), M.EURO_STEPS[rd], rd]))}${mine.length ? `<section><h3>Your group matches</h3>${resultList(g, mine)}</section>` : ''}</div>
   <p class="hint">For the clubs that finished ${['in the top three', '4th to 6th', '7th to 9th'][pick.div]} of the five top leagues last season. The top two in each group and the two best third-placed clubs reach the quarter-finals.</p>`;
