@@ -44,9 +44,15 @@ const W: Record<Pos, Partial<Attrs>> = {
 };
 export const WEIGHTS = W;
 
-export interface SeasonStats { apps: number; goals: number; assists: number; rating: number; yellow: number; red: number; lg: number; la: number }
+export interface SeasonStats { apps: number; goals: number; assists: number; rating: number; yellow: number; red: number; lg: number; la: number; saves: number; /** Clean sheets, for goalkeepers. */ cs: number; blocks: number; clears: number; chances: number }
 /** goals and assists count every competition; lg and la are the league only. */
-export const freshStats = (): SeasonStats => ({ apps: 0, goals: 0, assists: 0, rating: 0, yellow: 0, red: 0, lg: 0, la: 0 });
+export const freshStats = (): SeasonStats => ({ apps: 0, goals: 0, assists: 0, rating: 0, yellow: 0, red: 0, lg: 0, la: 0, saves: 0, cs: 0, blocks: 0, clears: 0, chances: 0 });
+/** This season's numbers for a player: the ones that matter most in their position first, then goals and assists if they have any. */
+export function keyStats(p: Player): [string, number][] {
+  const s = p.stats, goals: [string, number] = ['Goals', s.goals], assists: [string, number] = ['Assists', s.assists];
+  const key: [string, number][] = p.pos === 'GK' ? [['Clean sheets', s.cs], ['Saves', s.saves]] : p.pos === 'CB' || p.pos === 'FB' ? [['Blocks', s.blocks], ['Clearances', s.clears]] : p.pos === 'DM' || p.pos === 'CM' || p.pos === 'AM' ? [['Chances created', s.chances], assists] : [goals, assists];
+  return [...key, ...[goals, assists].filter(x => x[1] && !key.includes(x))];
+}
 
 export interface Player {
   id: number; name: string; nat: string; age: number; pos: Pos; type: string;
@@ -121,6 +127,8 @@ export const STYLES: Style[] = [
   { name: 'Wing Play', blurb: 'Stretch the pitch and cross.', s: { mentality: 4, press: 3, tempo: 4, width: 5, line: 3, passing: 4 } },
   { name: 'Park the Bus', blurb: 'Defend the box, protect a lead.', s: { mentality: 1, press: 1, tempo: 2, width: 1, line: 1, passing: 4 } },
 ];
+/** The preset style these settings match, if any. */
+export const styleName = (t: Sliders) => STYLES.find(s => (Object.keys(s.s) as (keyof Sliders)[]).every(k => s.s[k] === t[k]))?.name ?? 'Custom style';
 export const makeTactic = (f: string, style: string): Tactic => ({ formation: f, slots: formationSlots(f), ...STYLES.find(s => s.name === style)!.s });
 
 export interface Club {

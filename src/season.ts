@@ -54,6 +54,7 @@ export function applyMatch(g: Game, f: Fixture, m: Match) {
     for (const q of m.everyone()) {
       const p = q.p, s = p.stats;
       if (q.mins > 20) { s.rating = (s.rating * s.apps + q.rating) / (s.apps + 1); s.apps++; p.form = p.form * .7 + clamp(q.rating, 5, 9) * .3; }
+      s.saves += q.saves; s.blocks += q.blocks; s.clears += q.clears; s.chances += q.chances; if (q.pos === 'GK' && q.mins >= 300 && !m.score[1 - q.team]) s.cs++; // at least an hour in goal
       s.goals += q.goals; s.assists += q.assists; s.yellow += q.yellow; p.fit = Math.max(15, q.energy - (q.knock ? 8 : 0)); if (f.kind === 'L') { s.lg += q.goals; s.la += q.assists; }
       if (q.red) { s.red++; p.ban = q.yellow > 1 ? 1 : 2; }
       if (q.hurt) { p.inj = r.pick(LAYOFF); if (p.club === g.user) news(g, 'warn', `${p.name} is injured and will miss ${p.inj} ${p.inj === 1 ? 'match' : 'matches'}.`); }
@@ -72,6 +73,8 @@ function gate(g: Game, f: Fixture) {
 /** How good the chosen team is. Tiredness costs about .4 rating points per 1% of fitness, as it does in the match engine. */
 const strength = (g: Game, c: Club) => c.lineup.reduce((t, id, i) => { const p = id ? player(g, id) : null; return t + (p ? M.ratingAt(p, M.slotPos(c.tactic, i)) - (100 - p.fit) * .41 + (p.form - 6.7) * 2 : 35); }, 0) / 11;
 const GOALS: Record<Pos, number> = { GK: 0, CB: .5, FB: .4, DM: .5, CM: 1.2, AM: 2.4, WG: 2.6, ST: 5 }, SETS: Record<Pos, number> = { GK: .05, CB: .3, FB: 1.2, DM: 1, CM: 2, AM: 3, WG: 3, ST: 1.3 };
+/** Average per match in the engine, for matches worked out instantly: blocks, clearances and chances created that didn't end in a goal. */
+const WORK: Record<Pos, [number, number, number]> = { GK: [0, 0, .01], CB: [.2, .53, .06], FB: [.06, .57, .17], DM: [.09, .47, .34], CM: [.05, .36, .5], AM: [.01, .25, .51], WG: [.03, .21, .25], ST: [0, .03, .18] }, SAVES = 1.42;
 function weighted<X>(r: Rng, a: X[], w: (x: X) => number) { let t = a.reduce((s, x) => s + w(x), 0) * r.next(); for (const x of a) if ((t -= w(x)) <= 0) return x; return a[a.length - 1]; }
 /** Result for a match the user isn't close to: same averages as the match engine (see scripts/calib.ts), worked out instantly. */
 export function quickResult(g: Game, f: Fixture) {
@@ -88,12 +91,13 @@ export function quickResult(g: Game, f: Fixture) {
       const won = Math.sign(sc[t] - sc[1 - t]), rate = new Map(xi.map(q => [q.p, 6.5 + won * .22 + (sc[1 - t] === 0 && ['GK', 'CB', 'FB'].includes(q.pos) ? .35 : 0) + r.gauss(.35)]));
       for (let i = 0; i < sc[t]; i++) {
         const by = weighted(r, xi, q => GOALS[q.pos] * q.p.a.sho ** 2).p; by.stats.goals++; if (f.kind === 'L') by.stats.lg++; rate.set(by, rate.get(by)! + .9);
-        if (r.chance(.72)) { const as = weighted(r, xi.filter(q => q.p !== by), q => SETS[q.pos] * q.p.a.pas ** 2).p; if (as) { as.stats.assists++; if (f.kind === 'L') as.stats.la++; rate.set(as, rate.get(as)! + .4); } }
+        if (r.chance(.72)) { const as = weighted(r, xi.filter(q => q.p !== by), q => SETS[q.pos] * q.p.a.pas ** 2).p; if (as) { as.stats.assists++; as.stats.chances++; if (f.kind === 'L') as.stats.la++; rate.set(as, rate.get(as)! + .4); } }
       }
       const off = new Set(r.shuffle(xi.filter(q => q.pos !== 'GK')).slice(0, 4).map(q => q.p)), on = c.bench.map(id => player(g, id)).filter(p => p && p.pos !== 'GK').slice(0, 4);
       for (const { p, pos } of xi) {
         const s = p.stats, v = clamp(rate.get(p)!, 4, 10); s.rating = (s.rating * s.apps + v) / (s.apps + 1); s.apps++; p.form = p.form * .7 + clamp(v, 5, 9) * .3;
         p.fit = Math.max(20, p.fit - (pos === 'GK' ? 8 : 39 * (1.65 - p.a.sta / 100) * (off.has(p) ? .7 : 1) * (f.aet ? 1.25 : 1)));
+        const edge = Math.exp(.0356 * (t ? -d : d)), part = off.has(p) ? .75 : 1, [bl, cl, ch] = WORK[pos]; s.blocks += po(bl * part / edge); s.clears += po(cl * part / edge); s.chances += po(ch * part * edge); if (pos === 'GK') { s.saves += po(SAVES / edge); if (!sc[1 - t]) s.cs++; }
         if (r.chance(.084)) s.yellow++; if (r.chance(.0044)) { s.red++; p.ban = r.int(1, 2); } if (r.chance(.0118)) p.inj = r.pick(LAYOFF);
       }
       for (const p of on) { const s = p.stats; s.rating = (s.rating * s.apps + 6.5) / (s.apps + 1); s.apps++; p.fit = Math.max(20, p.fit - 12); }

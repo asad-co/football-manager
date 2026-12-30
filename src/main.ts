@@ -27,7 +27,9 @@ function load(): Game | null {
   try {
     const raw = localStorage.getItem(KEY), s = JSON.parse(raw ?? 'null');
     if (s?.version === 1) { localStorage.setItem(KEY + '-v1', raw!); const n = migrate(s); localStorage.setItem(KEY, JSON.stringify(n)); return n; } // the old save is kept under its own key
-    return s?.version === 2 ? s : null;
+    if (s?.version !== 2) return null;
+    for (const p of (s as Game).players) p.stats = { ...M.freshStats(), ...p.stats, chances: p.stats.chances ?? p.stats.assists }; // saves from before some stats were kept
+    return s;
   } catch { return null; }
 }
 const esc = (s: string) => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
@@ -173,7 +175,7 @@ function playerModal() {
   else foot = `<p>${p.club !== null ? `Fee agreed at ${M.money(deal.fee)}. ` : ''}${p.name.split(' ')[0]} wants <b>${M.money(dem)}</b> a week. You have ${M.money(Math.max(0, c.wageCap - wageBill(g, c.id)))} of wage room.</p><button class="go" data-act="sign">Agree and sign</button>`;
   modal.innerHTML = `<div class="veil" data-act="close"><div class="card" role="dialog" aria-label="${p.name}"><header>${posTag(p.pos)}<div><h2>${p.name}</h2><small>${p.age} years old, ${p.nat}, ${p.club === null ? 'free agent' : g.clubs[p.club].name}</small></div><div class="ov">${num(M.ovr(p))}<small>Potential ${potText(p, mine)}</small></div><button class="x" data-act="close" aria-label="Close">×</button></header>
   <p><b>${p.type}.</b> ${M.typeOf(p.type).blurb} ${status(p)}</p><div class="attrs">${M.ATTRS.filter(k => k !== 'gk' || p.pos === 'GK').map(k => `<div class="${M.WEIGHTS[p.pos][k] ? 'key' : ''}"><span>${M.ATTR_NAME[k]}</span><i><u style="width:${p.a[k]}%"></u></i><b>${p.a[k]}</b></div>`).join('')}</div>
-  <dl><div><dt>Value</dt><dd>${M.money(M.value(p))}</dd></div><div><dt>Wage</dt><dd>${M.money(p.wage)} a week</dd></div><div><dt>This season</dt><dd>${p.stats.apps} apps, ${p.stats.goals} goals, ${p.stats.assists} assists</dd></div></dl>${deal.msg ? `<p class="msg" role="status">${deal.msg}</p>` : ''}<footer>${foot}</footer></div></div>`;
+  <dl><div><dt>Value</dt><dd>${M.money(M.value(p))}</dd></div><div><dt>Wage</dt><dd>${M.money(p.wage)} a week</dd></div></dl><div class="season"><h4>This season</h4><dl>${([['Matches', p.stats.apps], ...M.keyStats(p)] as [string, number][]).map(([n, v]) => `<div><dt>${n}</dt><dd>${v}</dd></div>`).join('')}${p.stats.apps ? `<div><dt>Average rating</dt><dd>${p.stats.rating.toFixed(1)}</dd></div>` : ''}</dl></div>${deal.msg ? `<p class="msg" role="status">${deal.msg}</p>` : ''}<footer>${foot}</footer></div></div>`;
   modal.querySelector<HTMLInputElement>('#amt')?.select();
 }
 
