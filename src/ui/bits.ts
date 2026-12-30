@@ -1,0 +1,38 @@
+import * as M from '../model';
+import type { Club, Player } from '../model';
+const rgb = (h: string) => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+export const lum = (h: string) => { const [r, g, b] = rgb(h).map(v => { v /= 255; return v <= .04 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }); return .2126 * r + .7152 * g + .0722 * b; };
+export const ink = (h: string) => lum(h) > .3 ? '#10171c' : '#ffffff';
+export const far = (a: string, b: string) => { const p = rgb(a), q = rgb(b); return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]); };
+/** Club colour dark enough to read as text on a white panel. */
+export const onWhite = (h: string) => { let c = rgb(h); const hex = () => '#' + c.map(v => Math.round(v).toString(16).padStart(2, '0')).join(''); while (lum(hex()) > .16) c = c.map(v => v * .88); return hex(); };
+export function kits(h: Club, a: Club): [string, string] {
+  const grass = '#3b8a45';
+  const home = far(h.c1, grass) > 70 ? h.c1 : h.c2;
+  const away = [a.c1, a.c2, '#ffffff', '#15181c'].find(c => far(c, home) > 150 && far(c, grass) > 70)!;
+  return [home, away];
+}
+export function crest(c: Club, size = 28) {
+  const p = [`<path d="M16 2v28" stroke="${c.c2}" stroke-width="8"/>`, `<path d="M2 11h28" stroke="${c.c2}" stroke-width="7"/>`, `<path d="M3 3l26 24" stroke="${c.c2}" stroke-width="7"/>`, `<path d="M16 2h14v28H16z" fill="${c.c2}"/>`][c.crest];
+  return `<svg class="crest" width="${size}" height="${size}" viewBox="0 0 32 32" aria-hidden="true"><defs><clipPath id="k${c.id}"><path d="M3 2h26v15c0 7-7 11-13 13C10 28 3 24 3 17z"/></clipPath></defs><g clip-path="url(#k${c.id})"><rect width="32" height="32" fill="${c.c1}"/>${p}</g><path d="M3 2h26v15c0 7-7 11-13 13C10 28 3 24 3 17z" fill="none" stroke="#10171c" stroke-opacity=".45"/></svg>`;
+}
+export const grade = (v: number) => v >= 80 ? 'g5' : v >= 70 ? 'g4' : v >= 60 ? 'g3' : v >= 50 ? 'g2' : 'g1';
+export const num = (v: number) => `<b class="num ${grade(v)}">${Math.round(v)}</b>`;
+export const posTag = (p: M.Pos) => `<span class="pos p-${p}" title="${M.POS_NAME[p]}">${p}</span>`;
+/** Potential is only a scouting estimate for other clubs' players. */
+export function potText(p: Player, mine: boolean) {
+  const o = M.ovr(p); if (p.age >= 28) return `${o}`; if (mine) return `${p.pot}`;
+  const e = (p.id * 31) % 5 - 2, lo = Math.max(o, p.pot + e - 3), hi = Math.min(97, Math.max(lo + 2, p.pot + e + 3)); return `${lo}–${hi}`;
+}
+export const status = (p: Player) => p.inj > 0 ? `<span class="tag bad">Injured, ${p.inj}</span>` : p.ban > 0 ? `<span class="tag bad">Banned, ${p.ban}</span>` : p.listed ? '<span class="tag">For sale</span>' : '';
+export const fitBar = (v: number) => `<span class="fit" title="Fitness ${Math.round(v)}%"><i class="${v < 60 ? 'low' : v < 80 ? 'mid' : ''}" style="width:${v}%"></i></span>`;
+export const ord = (n: number) => n + (n % 100 > 10 && n % 100 < 14 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th');
+export const SLIDERS: [keyof M.Sliders, string, string[]][] = [
+  ['mentality', 'Mentality', ['Very defensive', 'Defensive', 'Balanced', 'Attacking', 'All-out attack']],
+  ['press', 'Pressing', ['Stand off', 'Light', 'Normal', 'High', 'Relentless']],
+  ['tempo', 'Tempo', ['Very slow', 'Slow', 'Normal', 'Fast', 'Frantic']],
+  ['width', 'Width', ['Very narrow', 'Narrow', 'Normal', 'Wide', 'Very wide']],
+  ['line', 'Defensive line', ['Very deep', 'Deep', 'Normal', 'High', 'Very high']],
+  ['passing', 'Passing', ['Very short', 'Short', 'Mixed', 'Direct', 'Very direct']],
+];
+export const sliders = (t: M.Sliders, act: string) => SLIDERS.map(([k, n, l]) => `<label class="slider"><span>${n}</span><output>${l[t[k] - 1]}</output><input type="range" min="1" max="5" value="${t[k]}" data-${act}="${k}"></label>`).join('');

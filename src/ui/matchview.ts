@@ -1,0 +1,105 @@
+import { DT, MATCH_SECONDS, Match, PL, PW } from '../engine';
+import * as M from '../model';
+import type { Fixture, Game } from '../model';
+import { crest, fitBar, ink, kits, posTag, sliders, SLIDERS } from './bits';
+
+/** Typical stopped-clock seconds per match, so a "5 minute" match really lasts about 5 minutes. See scripts/restarts.ts. */
+const STOPPAGES = 50;
+
+export class MatchView {
+  m: Match; side: 0 | 1; paused = false; speed = 1; tab: 'feed' | 'tactics' | 'subs' | 'stats' = 'feed';
+  private raf = 0; private acc = 0; private last = 0; private shown = -1; private kit: [string, string]; private out = 0; private ro: ResizeObserver; private ended = false;
+  constructor(private g: Game, f: Fixture, m: Match, private root: HTMLElement, private done: () => void) {
+    this.m = m; this.side = f.h === g.user ? 0 : 1;
+    const h = g.clubs[f.h], a = g.clubs[f.a]; this.kit = kits(h, a);
+    root.innerHTML = `<div class="match">
+      <header class="score"><div class="t">${crest(h, 34)}<b>${h.short}</b><i style="background:${this.kit[0]}"></i></div><div class="s"><strong id="sc">0–0</strong><span id="clk">1'</span></div><div class="t r"><i style="background:${this.kit[1]}"></i><b>${a.short}</b>${crest(a, 34)}</div></header>
+      <div class="mbody"><div class="field"><canvas id="cv"></canvas><div class="ctl"><button data-m="pause" id="pp">Pause</button>${[1, 2, 4].map(s => `<button data-m="speed" data-v="${s}" aria-pressed="${s === 1}">${s}×</button>`).join('')}<button data-m="skip">Skip to full-time</button><span class="ticker" id="tick"></span></div></div>
+      <aside><nav class="tabs">${[['feed', 'Commentary'], ['tactics', 'Tactics'], ['subs', 'Subs'], ['stats', 'Stats']].map(([k, n]) => `<button data-m="tab" data-v="${k}">${n}</button>`).join('')}</nav><div id="mp"></div></aside></div></div>`;
+    root.onclick = e => this.click(e); root.oninput = e => this.input(e);
+    this.ro = new ResizeObserver(() => this.draw(1)); this.ro.observe(root.querySelector('.field')!);
+    this.panel(); this.last = performance.now(); this.raf = requestAnimationFrame(this.loop);
+  }
+  destroy() { cancelAnimationFrame(this.raf); this.ro.disconnect(); this.root.onclick = null; this.root.oninput = null; }
+  private loop = (now: number) => {
+    const dt = Math.min(.1, (now - this.last) / 1000); this.last = now;
+    if (!this.paused && !this.m.finished) {
+      this.acc += dt * this.speed * (MATCH_SECONDS + STOPPAGES) / (this.g.settings.matchMinutes * 60);
+      while (this.acc >= DT && !this.m.finished) {
+        this.acc -= DT; this.m.tick();
+        if (this.m.halfTime) { this.pause(true, 'Start second half'); this.acc = 0; break; }
+      }
+    }
+    this.draw(Math.min(1, this.acc / DT)); this.hud();
+    if (this.m.finished) this.end(); else this.raf = requestAnimationFrame(this.loop);
+  };
+  private $(id: string) { return this.root.querySelector<HTMLElement>('#' + id)!; }
+  private pause(p: boolean, label = 'Play') { this.paused = p; const b = this.$('pp'); b.textContent = p ? label : 'Pause'; b.classList.toggle('go', p); if (this.tab === 'tactics') this.panel(); }
+  private end() {
+    if (this.ended) return; this.ended = true; cancelAnimationFrame(this.raf); this.hud(); this.tab = 'stats'; this.panel();
+    this.root.querySelector('.ctl')!.innerHTML = '<button class="go" data-m="finish">Continue to results</button>';
+  }
+  private hud() {
+    const m = this.m; this.$('sc').textContent = `${m.score[0]}–${m.score[1]}`; this.$('clk').textContent = m.finished ? 'Full-time' : m.half === 2 && this.paused && m.time < MATCH_SECONDS / 2 + .1 ? 'Half-time' : `${m.minute}'`;
+    if (m.events.length !== this.shown) { this.shown = m.events.length; const e = m.events[m.events.length - 1], t = this.root.querySelector('#tick'); if (t) t.textContent = e.text; if (this.tab === 'feed' || e.kind === 'sub' || e.kind === 'injury') this.panel(); }
+    if (this.tab === 'stats' && !m.finished && Math.random() < .03) this.panel();
+  }
+  private click(ev: Event) {
+    const b = (ev.target as HTMLElement).closest<HTMLElement>('[data-m]'); if (!b) return; const v = b.dataset.v!;
+    switch (b.dataset.m) {
+      case 'pause': this.pause(!this.paused); break;
+      case 'speed': this.speed = +v; this.root.querySelectorAll<HTMLElement>('[data-m=speed]').forEach(x => x.setAttribute('aria-pressed', String(x === b))); break;
+      case 'skip': this.m.runToEnd(); this.draw(1); this.end(); break;
+      case 'tab': this.tab = v as typeof this.tab; this.panel(); break;
+      case 'out': this.out = this.out === +v ? 0 : +v; this.panel(); break;
+      case 'in': if (this.out && this.m.sub(this.side, this.out, +v)) { this.out = 0; this.panel(); } break;
+      case 'style': this.m.setSliders(this.side, M.STYLES.find(s => s.name === v)!.s); this.panel(); break;
+      case 'form': this.m.setSlots(this.side, v, M.formationSlots(v)); this.panel(); break;
+      case 'finish': this.destroy(); this.done(); break;
+    }
+  }
+  private input(ev: Event) {
+    const i = ev.target as HTMLInputElement, k = i.dataset.live as keyof M.Sliders; if (!k) return;
+    this.m.setSliders(this.side, { [k]: +i.value }); i.parentElement!.querySelector('output')!.textContent = SLIDERS.find(s => s[0] === k)![2][+i.value - 1];
+  }
+  private panel() {
+    this.root.querySelectorAll<HTMLElement>('[data-m=tab]').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.v === this.tab)));
+    const m = this.m, el = this.$('mp'), t = m.teams[this.side].tactic;
+    if (this.tab === 'feed') el.innerHTML = `<ol class="feed">${[...m.events].reverse().map(e => `<li class="${e.kind}"><b>${e.min}'</b><span>${e.text}</span></li>`).join('')}</ol>`;
+    if (this.tab === 'tactics') el.innerHTML = `<p class="hint">Changes are for this match only.${this.paused && !m.linedUp ? ' Players move into the new shape when you press Play.' : ''}</p><h4>Style</h4><div class="chips">${M.STYLES.map(s => `<button data-m="style" data-v="${s.name}" title="${s.blurb}" aria-pressed="${SLIDERS.every(([k]) => s.s[k] === t[k])}">${s.name}</button>`).join('')}</div>${sliders(t, 'live')}<h4>Formation</h4><div class="chips">${M.FORMATIONS.map(f => `<button data-m="form" data-v="${f}" aria-pressed="${f === t.formation}">${f}</button>`).join('')}</div>`;
+    if (this.tab === 'subs') el.innerHTML = `<p class="hint">${m.subsLeft[this.side]} substitutions left. ${this.out ? 'Now choose who comes on.' : 'Choose who comes off.'}</p>
+      <div class="plist">${[...m.on[this.side]].sort((a, b) => a.slot - b.slot).map(q => `<button data-m="out" data-v="${q.p.id}" aria-pressed="${this.out === q.p.id}">${posTag(q.pos)}<span>${q.p.name}${q.yellow ? ' <i class="yc"></i>' : ''}</span>${fitBar(q.energy)}<b>${q.rating.toFixed(1)}</b></button>`).join('')}</div>
+      <h4>Bench</h4><div class="plist">${m.bench[this.side].map(p => `<button data-m="in" data-v="${p.id}" ${this.out && m.subsLeft[this.side] ? '' : 'disabled'}>${posTag(p.pos)}<span>${p.name}<small>${p.type}</small></span>${fitBar(p.fit)}<b>${M.ovr(p)}</b></button>`).join('') || '<p class="hint">Nobody left on the bench.</p>'}</div>`;
+    if (this.tab === 'stats') {
+      const [a, b] = m.stats, tp = a.poss + b.poss || 1, pc = (s: typeof a) => s.pass ? Math.round(100 * s.ok / s.pass) : 0;
+      const row = (n: string, x: number, y: number, f = (v: number) => String(v)) => `<div class="stat"><b>${f(x)}</b><span>${n}</span><b>${f(y)}</b><i><u style="width:${x + y ? 100 * x / (x + y) : 50}%;background:${this.kit[0]}"></u><u style="flex:1;background:${this.kit[1]}"></u></i></div>`;
+      const top = m.everyone().filter(q => q.mins > 20 || !m.finished).sort((x, y) => y.rating - x.rating).slice(0, 5);
+      el.innerHTML = row('Possession', a.poss / tp * 100, b.poss / tp * 100, v => Math.round(v) + '%') + row('Shots', a.shots, b.shots) + row('On target', a.on, b.on) + row('Expected goals', a.xg, b.xg, v => v.toFixed(1)) + row('Pass accuracy', pc(a), pc(b), v => v + '%') + row('Tackles won', a.tackles, b.tackles) + row('Corners', a.corners, b.corners) + row('Fouls', a.fouls, b.fouls) +
+        `<h4>Best players</h4><div class="plist">${top.map(q => `<div>${posTag(q.pos)}<span>${q.p.name}<small>${m.teams[q.team].name}${q.goals ? `, ${q.goals} goal${q.goals > 1 ? 's' : ''}` : ''}</small></span><b>${Math.min(10, q.rating).toFixed(1)}</b></div>`).join('')}</div>`;
+    }
+  }
+  private draw(k: number) {
+    const cv = this.root.querySelector<HTMLCanvasElement>('#cv'); if (!cv) return;
+    const box = cv.parentElement!, w = box.clientWidth, h = Math.min(w * 74 / 112, box.clientHeight - 56), W = h * 112 / 74, dpr = devicePixelRatio || 1;
+    if (cv.width !== Math.round(W * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(h * dpr); cv.style.width = W + 'px'; cv.style.height = h + 'px'; }
+    const c = cv.getContext('2d')!, s = cv.width / 112, X = (x: number) => (x + 3.5) * s, Y = (y: number) => (y + 3) * s, m = this.m, L = (a: number, b: number) => a + (b - a) * k;
+    c.fillStyle = '#337a3d'; c.fillRect(0, 0, cv.width, cv.height);
+    c.fillStyle = '#3b8a45'; for (let i = 0; i < 12; i += 2) c.fillRect(X(i * 8.75), Y(0), 8.75 * s, PW * s);
+    c.strokeStyle = 'rgba(255,255,255,.75)'; c.lineWidth = Math.max(1, .14 * s); const R = (x: number, y: number, a: number, b: number) => c.strokeRect(X(x), Y(y), a * s, b * s), A = (x: number, y: number, r: number, p = 0, q = 6.2832) => { c.beginPath(); c.arc(X(x), Y(y), r * s, p, q); c.stroke(); };
+    R(0, 0, PL, PW); R(0, 13.84, 16.5, 40.32); R(PL - 16.5, 13.84, 16.5, 40.32); R(0, 24.84, 5.5, 18.32); R(PL - 5.5, 24.84, 5.5, 18.32); R(-2, 30.34, 2, 7.32); R(PL, 30.34, 2, 7.32);
+    c.beginPath(); c.moveTo(X(PL / 2), Y(0)); c.lineTo(X(PL / 2), Y(PW)); c.stroke(); A(PL / 2, PW / 2, 9.15); A(11, PW / 2, 9.15, -.925, .925); A(PL - 11, PW / 2, 9.15, Math.PI - .925, Math.PI + .925);
+    c.textAlign = 'center'; const rad = 1.25 * s, b = m.ball;
+    for (const q of m.all()) {
+      const x = X(L(q.px, q.x)), y = Y(L(q.py, q.y)), gk = q.slot === 0, col = gk ? (q.team ? '#f7a8d0' : '#d7f24a') : this.kit[q.team];
+      c.fillStyle = 'rgba(0,0,0,.25)'; c.beginPath(); c.ellipse(x + rad * .25, y + rad * .35, rad, rad * .9, 0, 0, 7); c.fill();
+      c.fillStyle = col; c.beginPath(); if (q.dive > 0) c.ellipse(x, y, rad * .8, rad * 1.7, 0, 0, 7); else c.arc(x, y, rad, 0, 7); c.fill();
+      c.lineWidth = Math.max(1, s * .16); c.strokeStyle = m.owner === q ? '#fff36b' : 'rgba(0,0,0,.55)'; c.stroke();
+      c.fillStyle = ink(col); c.font = `600 ${1.45 * s}px "Barlow Condensed"`; c.textBaseline = 'middle'; c.fillText(String(q.slot + 1), x, y + s * .06);
+      if (this.g.settings.names) { c.font = `500 ${1.5 * s}px "Barlow Condensed"`; c.fillStyle = q.team === this.side ? '#fff' : 'rgba(255,255,255,.7)'; c.textBaseline = 'top'; c.fillText(q.p.name.split(' ').slice(1).join(' '), x, y + rad * 1.2); }
+    }
+    const bx = X(L(b.px, b.x)), by = Y(L(b.py, b.y)), z = L(b.pz, b.z);
+    c.fillStyle = 'rgba(0,0,0,.35)'; c.beginPath(); c.arc(bx + z * s * .2, by + z * s * .25, .5 * s, 0, 7); c.fill();
+    c.fillStyle = '#fff'; c.strokeStyle = '#111'; c.lineWidth = Math.max(1, s * .1); c.beginPath(); c.arc(bx, by - z * s * .35, (.58 + z * .05) * s, 0, 7); c.fill(); c.stroke();
+    if (m.goalFlash > 0) { c.fillStyle = `rgba(0,0,0,${.45 * Math.min(1, m.goalFlash)})`; c.fillRect(0, Y(PW / 2) - 7 * s, cv.width, 14 * s); c.fillStyle = `rgba(255,255,255,${Math.min(1, m.goalFlash)})`; c.font = `700 ${11 * s}px "Barlow Condensed"`; c.textBaseline = 'middle'; c.fillText('GOAL', cv.width / 2, Y(PW / 2) + s * .6); }
+  }
+}

@@ -1,0 +1,248 @@
+import '@fontsource/barlow/400.css'; import '@fontsource/barlow/500.css'; import '@fontsource/barlow/600.css';
+import '@fontsource/barlow-condensed/500.css'; import '@fontsource/barlow-condensed/600.css'; import '@fontsource/barlow-condensed/700.css';
+import './style.css';
+import * as M from './model';
+import type { Game, Player, Pos } from './model';
+import { autoPick, available, newGame, playedDiv, player, squad, table, tidyLineup, wageBill } from './world';
+import * as K from './market';
+import * as S from './season';
+import { crest, fitBar, ink, num, onWhite, ord, posTag, potText, sliders, SLIDERS, status } from './ui/bits';
+import { MatchView } from './ui/matchview';
+
+const KEY = 'touchline-save';
+type View = 'home' | 'squad' | 'tactics' | 'transfers' | 'league' | 'club';
+let g: Game | null = null, view: View = 'home', match: MatchView | null = null, busy = false;
+let pick: { slot?: number; pid?: number } | null = null, sortKey = 'pos', sortDir = 1, div = 0, round = 0;
+let deal: { pid: number; stage: 'info' | 'bid' | 'wage'; fee: number; msg: string } | null = null;
+const flt = { q: '', pos: '', type: '', max: '', min: '', free: false, sort: 'ovr' };
+const app = document.getElementById('app')!, modal = document.getElementById('modal')!, toastEl = document.getElementById('toast')!;
+const me = () => g!.clubs[g!.user];
+let toastT = 0;
+function toast(t: string) { toastEl.textContent = t; toastEl.className = 'on'; clearTimeout(toastT); toastT = window.setTimeout(() => (toastEl.className = ''), 3800); }
+function save() { try { localStorage.setItem(KEY, JSON.stringify(g)); } catch { toast("Couldn't save. Your browser storage may be full or turned off."); } }
+function load(): Game | null { try { const s = JSON.parse(localStorage.getItem(KEY) ?? 'null'); return s?.version === 1 ? s : null; } catch { return null; } }
+const esc = (s: string) => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
+
+// ---------- shell
+function theme() { const c = me(), r = document.documentElement.style; r.setProperty('--club', c.c1); r.setProperty('--club-ink', ink(c.c1)); r.setProperty('--club2', c.c2); r.setProperty('--club-text', onWhite(c.c1)); }
+function render() {
+  if (match) return;
+  if (!g) return start();
+  theme();
+  const c = me(), w = M.windowOpen(g.step), f = S.userFixture(g), end = g.step === M.LAST_STEP;
+  const nav: [View, string][] = [['home', 'Home'], ['squad', 'Squad'], ['tactics', 'Tactics'], ['transfers', 'Transfers'], ['league', 'League'], ['club', 'Club']];
+  const label = end ? 'Start next season' : f ? 'Go to match' : g.step === 3 || g.step === 17 ? 'Close transfer window' : 'Continue';
+  const y = document.querySelector('main')?.scrollTop ?? 0;
+  app.innerHTML = `<div class="shell"><aside class="side"><div class="brand">${crest(c, 46)}<b>${c.name}</b><small>${M.DIVS[c.div]}</small></div><nav>${nav.map(([k, n]) => `<button data-act="nav" data-v="${k}" aria-current="${view === k}">${n}${k === 'transfers' && g!.offers.length ? `<em>${g!.offers.length}</em>` : ''}</button>`).join('')}</nav></aside>
+  <div class="col"><header class="top"><div><b>${M.dateOf(g)}</b><small>${end ? 'End of season' : w ? `${w} transfer window, week ${g.step <= 3 ? g.step + 1 : g.step - 14} of ${g.step <= 3 ? 4 : 3}` : `Round ${M.roundOf(g.step)} of 22, window closed`}</small></div>
+  <div><b class="${c.balance < 0 ? 'neg' : ''}">${M.money(c.balance)}</b><small>Transfer budget</small></div><div><b>${M.money(wageBill(g, c.id))}<i> / ${M.money(c.wageCap)}</i></b><small>Weekly wages</small></div>
+  <button class="go big" data-act="continue" ${busy ? 'disabled' : ''}>${label}</button></header><main>${{ home, squad: squadView, tactics, transfers, league, club: clubView }[view]()}</main></div></div>`;
+  document.querySelector('main')!.scrollTop = y;
+  if (view === 'tactics') bindPitch();
+}
+function start() {
+  const s = load();
+  const probe = (window as unknown as { _probe?: Game })._probe ??= newGame(0, 1);
+  document.documentElement.style.removeProperty('--club');
+  app.innerHTML = `<div class="start"><header><h1>Touchline Manager</h1><p>Pick a club, build a squad, set the tactics and watch it play out.</p>${s ? `<button class="go big" data-act="resume">Continue with ${s.clubs[s.user].name}, ${s.year}/${(s.year + 1) % 100}</button><p class="hint">Choosing a club below starts a new game and replaces this save.</p>` : ''}</header>
+  ${[0, 1].map(d => `<h2>${M.DIVS[d]}</h2><div class="clubs">${probe.clubs.filter(c => c.div === d).map(c => `<button data-act="choose" data-v="${c.id}" style="--c:${c.c1};--c2:${c.c2}">${crest(c, 40)}<span><b>${c.name}</b><small>${c.stadium}, ${c.cap.toLocaleString('en-GB')}</small></span><span class="rep"><b>${Math.round(c.rep)}</b><small>${c.rep >= 77 ? 'Title favourites' : c.rep >= 70 ? 'Mid-table' : c.div === 0 ? 'Survival fight' : c.rep >= 60 ? 'Promotion hopes' : 'Underdogs'}</small></span></button>`).join('')}</div>`).join('')}</div>`;
+}
+
+// ---------- home
+const clubLine = (id: number, size = 20) => `<span class="cl">${crest(g!.clubs[id], size)}${g!.clubs[id].short}</span>`;
+function home() {
+  const c = me(), pd = playedDiv(g!, c.id), t = table(g!, pd), i = t.findIndex(r => r.club === c.id), from = Math.max(0, Math.min(i - 2, t.length - 5));
+  const next = g!.fixtures.filter(f => f.step >= g!.step && f.hg === undefined && (f.h === c.id || f.a === c.id)).sort((a, b) => a.step - b.step)[0];
+  const best = squad(g!, c.id).sort((a, b) => M.ovr(b) - M.ovr(a)).slice(0, 5);
+  const opp = next && g!.clubs[next.h === c.id ? next.a : next.h];
+  const oppRow = opp ? t.findIndex(r => r.club === opp.id) + 1 : 0;
+  return (g!.review ? review() : '') + `<div class="grid">
+  ${next ? `<section class="next"><small>${M.dateOf(g!, next.step)}, round ${M.roundOf(next.step)}, ${next.h === c.id ? c.stadium : opp!.stadium}</small><div class="vs">${[next.h, next.a].map(id => `<div>${crest(g!.clubs[id], 72)}<b>${g!.clubs[id].name}</b></div>`).join('<i>v</i>')}</div><p>${opp!.short} ${t.some(r => r.p) ? `are ${ord(oppRow)} and ` : ''}play ${opp!.tactic.formation}, ${opp!.style}.</p></section>` : ''}
+  <section><h3>${M.DIVS[pd]}</h3>${tableHtml(t.slice(from, from + 5), from, pd, true)}</section>
+  ${g!.offers.length ? `<section class="wide"><h3>Offers for your players</h3>${offers()}</section>` : ''}
+  <section><h3>News</h3><ul class="news">${g!.news.slice(0, 9).map(n => `<li class="n-${n.kind}">${n.text}</li>`).join('') || '<li>Nothing yet. Strengthen the squad before the first match.</li>'}</ul></section>
+  <section><h3>Key players</h3><div class="plist">${best.map(p => `<button data-act="player" data-v="${p.id}">${posTag(p.pos)}<span>${p.name}<small>${p.type}</small></span>${status(p)}${num(M.ovr(p))}</button>`).join('')}</div></section></div>`;
+}
+function review() {
+  const r = g!.review!, c = me(), n = (id: number) => g!.clubs[id].name;
+  const head = r.champs.includes(c.id) ? 'Champions!' : r.up.includes(c.id) ? 'Promoted!' : r.down.includes(c.id) ? 'Relegated' : `Finished ${ord(r.pos)}`;
+  return `<section class="review"><h2>${head}</h2><p>${n(r.champs[0])} win the ${M.DIVS[0]}. ${n(r.up[0])} and ${n(r.up[1])} go up, ${n(r.down[0])} and ${n(r.down[1])} go down. Your prize money is ${M.money(r.prize)}.</p><div class="cols"><div><h4>Improved</h4>${r.changes.filter(x => x.to > x.from).slice(0, 7).map(x => `<p>${x.name} <b>${x.from} → ${x.to}</b></p>`).join('') || '<p>Nobody</p>'}</div><div><h4>Declined</h4>${r.changes.filter(x => x.to < x.from).slice(-7).map(x => `<p>${x.name} <b>${x.from} → ${x.to}</b></p>`).join('') || '<p>Nobody</p>'}</div><div><h4>From the academy</h4>${r.youth.map(x => `<p>${x}</p>`).join('') || '<p>Nobody</p>'}${r.retired.length ? `<h4>Retired</h4>${r.retired.map(x => `<p>${x}</p>`).join('')}` : ''}</div></div></section>`;
+}
+const offers = () => `<div class="offers">${g!.offers.map(o => { const p = player(g!, o.player); return `<div><button class="link" data-act="player" data-v="${p.id}">${posTag(p.pos)} ${p.name} ${num(M.ovr(p))}</button><span>${clubLine(o.from)}</span><span><b>${M.money(o.fee)}</b> <small>valued at ${M.money(M.value(p))}</small></span><span class="btns"><button data-act="offer" data-v="${o.id}" data-k="accept">Accept</button><button data-act="offer" data-v="${o.id}" data-k="raise">Ask for more</button><button data-act="offer" data-v="${o.id}" data-k="reject">Reject</button></span></div>`; }).join('')}</div>`;
+
+// ---------- squad
+const cols: [string, string, (p: Player) => number][] = [['pos', 'Pos', p => M.POSITIONS.indexOf(p.pos) * 100 - M.ovr(p)], ['name', 'Player', p => p.id], ['age', 'Age', p => p.age], ['ovr', 'Rating', p => -M.ovr(p)], ['pot', 'Potential', p => -p.pot],
+  ...M.ATTRS.map(k => [k, k === 'gk' ? 'GK' : k[0].toUpperCase() + k.slice(1), (p: Player) => -p.a[k]] as [string, string, (p: Player) => number]), ['fit', 'Fit', p => -p.fit], ['apps', 'Apps', p => -p.stats.apps], ['goals', 'Goals', p => -p.stats.goals], ['assists', 'Ast', p => -p.stats.assists], ['avg', 'Avg', p => -p.stats.rating], ['wage', 'Wage', p => -p.wage], ['value', 'Value', p => -M.value(p)]];
+function squadView() {
+  const f = cols.find(c => c[0] === sortKey)![2], c = me();
+  const ps = squad(g!, c.id).sort((a, b) => sortKey === 'name' ? a.name.localeCompare(b.name) * sortDir : (f(a) - f(b)) * sortDir);
+  return `<h2>Squad <small>${ps.length} players</small></h2><div class="scroll"><table class="players"><thead><tr>${cols.map(([k, n]) => `<th title="${M.ATTR_NAME[k as M.Attr] ?? n}"><button data-act="sort" data-v="${k}" ${sortKey === k ? 'class="on"' : ''}>${n}</button></th>`).join('')}</tr></thead><tbody>${ps.map(p => `<tr data-act="player" data-v="${p.id}"><td>${posTag(p.pos)}</td><td class="nm"><button class="link">${p.name}</button><small>${p.type}</small>${status(p)}</td><td>${p.age}</td><td>${num(M.ovr(p))}</td><td>${potText(p, true)}</td>${M.ATTRS.map(k => `<td class="${M.WEIGHTS[p.pos][k] ? 'key' : 'dim'}">${p.a[k]}</td>`).join('')}<td>${fitBar(p.fit)}</td><td>${p.stats.apps}</td><td>${p.stats.goals}</td><td>${p.stats.assists}</td><td>${p.stats.apps ? p.stats.rating.toFixed(1) : '–'}</td><td>${M.money(p.wage)}</td><td>${M.money(M.value(p))}</td></tr>`).join('')}</tbody></table></div><p class="hint">Darker numbers are the abilities that count for that player's position.</p>`;
+}
+
+// ---------- tactics
+function tactics() {
+  const c = me(), t = c.tactic; tidyLineup(g!, c);
+  const sel = pick?.slot, selP = pick?.pid ?? (sel !== undefined ? c.lineup[sel] : 0);
+  const tok = t.slots.map((s, i) => {
+    const p = c.lineup[i] ? player(g!, c.lineup[i]) : null, pos = M.slotPos(t, i), fam = p ? M.familiarity(p.pos, pos) : 1;
+    return `<button class="tok ${sel === i ? 'sel' : ''} ${fam < .87 ? 'wrong' : ''}" data-slot="${i}" style="left:${s.y * 100}%;top:${(1 - s.x) * 88 + 1}%"><i>${p ? Math.round(M.ratingAt(p, pos)) : '?'}</i><b>${p ? p.name.split(' ').slice(1).join(' ') : 'Empty'}</b><small>${pos}${s.duty === 'A' ? ' ▲' : s.duty === 'D' ? ' ▼' : ''}</small></button>`;
+  }).join('');
+  const pos = sel !== undefined ? M.slotPos(t, sel) : null;
+  const sq = squad(g!, c.id).filter(p => !c.lineup.includes(p.id)).sort((a, b) => pos ? M.ratingAt(b, pos) - M.ratingAt(a, pos) : +c.bench.includes(b.id) - +c.bench.includes(a.id) || M.POSITIONS.indexOf(a.pos) - M.POSITIONS.indexOf(b.pos) || M.ovr(b) - M.ovr(a));
+  const row = (p: Player) => { const b = c.bench.includes(p.id); return `<div class="prow ${pick?.pid === p.id ? 'sel' : ''}"><button data-act="choosep" data-v="${p.id}" ${available(p) ? '' : 'disabled'}>${posTag(p.pos)}<span>${p.name}<small>${p.type}</small></span>${status(p)}${fitBar(p.fit)}${num(pos ? M.ratingAt(p, pos) : M.ovr(p))}</button><button class="mini" data-act="bench" data-v="${p.id}" aria-pressed="${b}" ${available(p) ? '' : 'disabled'}>Bench</button></div>`; };
+  const sp = selP ? player(g!, selP) : null;
+  return `<div class="tac"><section><div class="bar"><label>Formation <select data-chg="formation">${M.FORMATIONS.concat(M.FORMATIONS.includes(t.formation) ? [] : [t.formation]).map(f => `<option ${f === t.formation ? 'selected' : ''}>${f}</option>`).join('')}</select></label><button data-act="auto">Pick best team</button></div><div class="pitch" id="pitch"><span class="box a"></span><span class="box b"></span><span class="mid"></span>${tok}</div><p class="hint">Drag players to reshape the team. Click one, then another, to swap them.</p></section>
+  <section>${sel !== undefined ? `<h3>${sp ? sp.name : 'Empty position'} <small>${M.POS_NAME[pos!]}</small></h3>${sp ? `<p>${sp.type}: ${M.typeOf(sp.type).blurb}</p>${M.familiarity(sp.pos, pos!) < 1 ? `<p class="warn">Natural position is ${M.POS_NAME[sp.pos].toLowerCase()}, so plays at ${Math.round(100 * M.familiarity(sp.pos, pos!))}% here.</p>` : ''}` : ''}${sel ? `<div class="chips">${([['D', 'Stay back'], ['B', 'Balanced'], ['A', 'Get forward']] as const).map(([k, n]) => `<button data-act="duty" data-v="${k}" aria-pressed="${t.slots[sel].duty === k}">${n}</button>`).join('')}</div>` : ''}<h4>Replace with</h4>` : `<h3>Bench and reserves <small>${c.bench.length} of 7 on bench</small></h3>`}<div class="rows">${sq.map(row).join('')}</div></section>
+  <section><h3>Team style</h3><div class="chips">${M.STYLES.map(s => `<button data-act="style" data-v="${s.name}" title="${s.blurb}" aria-pressed="${SLIDERS.every(([k]) => s.s[k] === t[k])}">${s.name}</button>`).join('')}</div>${sliders(t, 'tac')}<p class="hint">High pressing and fast tempo tire players sooner. A high line leaves space behind for quick strikers.</p></section></div>`;
+}
+function bindPitch() {
+  const el = document.getElementById('pitch')!, t = me().tactic;
+  el.querySelectorAll<HTMLElement>('.tok').forEach(k => {
+    const i = +k.dataset.slot!;
+    k.onclick = e => { if (e.detail === 0) tapSlot(i); }; // keyboard
+    k.onpointerdown = e => {
+      const x0 = e.clientX, y0 = e.clientY; let moved = false; k.setPointerCapture(e.pointerId);
+      k.onpointermove = v => { if (!moved && Math.hypot(v.clientX - x0, v.clientY - y0) < 6) return; if (!i) return; moved = true; const r = el.getBoundingClientRect(); const s = t.slots[i]; s.y = Math.min(.95, Math.max(.05, (v.clientX - r.left) / r.width)); s.x = Math.min(.92, Math.max(.14, 1 - ((v.clientY - r.top) / r.height - .01) / .88)); k.style.left = s.y * 100 + '%'; k.style.top = (1 - s.x) * 88 + 1 + '%'; k.querySelector('small')!.textContent = M.posAt(s.x, s.y); };
+      k.onpointerup = () => { k.onpointermove = k.onpointerup = null; if (moved) { t.formation = 'Custom'; save(); render(); } else tapSlot(i); };
+    };
+  });
+}
+function tapSlot(i: number) {
+  const c = me();
+  if (pick?.pid) { place(pick.pid, i); pick = null; }
+  else if (pick?.slot !== undefined && pick.slot !== i) { [c.lineup[i], c.lineup[pick.slot]] = [c.lineup[pick.slot], c.lineup[i]]; pick = null; }
+  else pick = pick?.slot === i ? null : { slot: i };
+  save(); render();
+}
+function place(pid: number, slot: number) {
+  const c = me(), old = c.lineup[slot], b = c.bench.indexOf(pid);
+  c.lineup[slot] = pid; if (b >= 0) { if (old) c.bench[b] = old; else c.bench.splice(b, 1); }
+}
+
+// ---------- transfers
+function transfers() {
+  const w = M.windowOpen(g!.step);
+  const o = (v: string, n: string, cur: string) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${n}</option>`;
+  return `<h2>Transfers <small>${w ? `${w} window open` : 'Window closed. Only free agents can join.'}</small></h2>${g!.offers.length ? `<section><h3>Offers for your players</h3>${offers()}</section>` : ''}
+  <section><div class="filters"><label>Name<input data-f="q" value="${esc(flt.q)}" placeholder="Search"></label><label>Position<select data-f="pos">${o('', 'Any', flt.pos)}${M.POSITIONS.map(p => o(p, M.POS_NAME[p], flt.pos)).join('')}</select></label><label>Type<select data-f="type">${o('', 'Any', flt.type)}${M.TYPES.filter(t => !flt.pos || t.pos === flt.pos).map(t => o(t.name, t.name, flt.type)).join('')}</select></label><label>Most to pay<select data-f="max">${o('', 'Any', flt.max)}${o('b', 'My budget', flt.max)}${[5e5, 2e6, 5e6, 1e7, 2e7].map(v => o(String(v), M.money(v), flt.max)).join('')}</select></label><label>Lowest rating<select data-f="min">${o('', 'Any', flt.min)}${[50, 55, 60, 65, 70, 75, 80].map(v => o(String(v), String(v), flt.min)).join('')}</select></label><label>Sort by<select data-f="sort">${[['ovr', 'Rating'], ['pot', 'Potential'], ['price', 'Lowest price'], ['age', 'Youngest']].map(([a, b]) => o(a, b, flt.sort)).join('')}</select></label><label class="chk"><input type="checkbox" data-f="free" ${flt.free ? 'checked' : ''}> Free agents only</label></div><div id="mk">${market()}</div></section>`;
+}
+function market() {
+  const c = me(), q = flt.q.toLowerCase(), cap = flt.max === 'b' ? c.balance : +flt.max || Infinity;
+  const price = (p: Player) => p.club === null ? 0 : M.value(p);
+  const all = g!.players.filter(p => p.club !== c.id && (!q || p.name.toLowerCase().includes(q)) && (!flt.pos || p.pos === flt.pos) && (!flt.type || p.type === flt.type) && price(p) <= cap && M.ovr(p) >= (+flt.min || 0) && (!flt.free || p.club === null));
+  const mid = (p: Player) => p.age >= 28 ? M.ovr(p) : p.pot + (p.id * 31) % 5 - 2;
+  const f: Record<string, (p: Player) => number> = { ovr: p => -M.ovr(p), pot: p => -mid(p), price: price, age: p => p.age };
+  all.sort((a, b) => f[flt.sort](a) - f[flt.sort](b) || M.ovr(b) - M.ovr(a));
+  if (!all.length) return '<p class="hint">No players match. Try widening the filters.</p>';
+  return `<div class="scroll"><table class="players"><thead><tr><th>Pos</th><th>Player</th><th>Club</th><th>Age</th><th>Rating</th><th>Potential</th>${M.ATTRS.map(k => `<th title="${M.ATTR_NAME[k]}">${k === 'gk' ? 'GK' : k[0].toUpperCase() + k.slice(1)}</th>`).join('')}<th>Wage</th><th>Value</th></tr></thead><tbody>${all.slice(0, 60).map(p => `<tr data-act="player" data-v="${p.id}"><td>${posTag(p.pos)}</td><td class="nm"><button class="link">${p.name}</button><small>${p.type}</small>${status(p)}</td><td>${p.club === null ? 'Free agent' : clubLine(p.club, 18)}</td><td>${p.age}</td><td>${num(M.ovr(p))}</td><td>${potText(p, false)}</td>${M.ATTRS.map(k => `<td class="${M.WEIGHTS[p.pos][k] ? 'key' : 'dim'}">${p.a[k]}</td>`).join('')}<td>${M.money(p.wage)}</td><td>${p.club === null ? 'Free' : M.money(M.value(p))}</td></tr>`).join('')}</tbody></table></div>${all.length > 60 ? `<p class="hint">Showing 60 of ${all.length}. Use the filters to narrow it down.</p>` : ''}`;
+}
+function playerModal() {
+  if (!deal || !g) { modal.innerHTML = ''; return; }
+  const p = player(g, deal.pid), c = me(), mine = p.club === c.id, stop = mine ? null : K.buyBlock(g, p), dem = K.wageDemand(g, p, c);
+  let foot = '';
+  if (mine) foot = `<button data-act="list" data-v="${p.id}">${p.listed ? 'Take off the transfer list' : 'Put up for sale'}</button><button data-act="release" data-v="${p.id}">Release for ${M.money(K.releaseCost(p))}</button>`;
+  else if (stop) foot = `<p class="hint">${stop}</p>`;
+  else if (deal.stage === 'info') foot = p.club === null ? '<button class="go" data-act="wage">Discuss wages</button>' : '<button class="go" data-act="openbid">Make an offer</button>';
+  else if (deal.stage === 'bid') foot = `<form data-form="bid"><label>Your offer (£)<input id="amt" type="number" min="0" step="any" value="${deal.fee}" required></label><button class="go">Send offer</button></form><p class="hint">You have ${M.money(c.balance)}. After four low offers the club stops talking.</p>`;
+  else foot = `<p>${deal.fee ? `Fee agreed at ${M.money(deal.fee)}. ` : ''}${p.name.split(' ')[0]} wants <b>${M.money(dem)}</b> a week. You have ${M.money(Math.max(0, c.wageCap - wageBill(g, c.id)))} of wage room.</p><button class="go" data-act="sign">Agree and sign</button>`;
+  modal.innerHTML = `<div class="veil" data-act="close"><div class="card" role="dialog" aria-label="${p.name}"><header>${posTag(p.pos)}<div><h2>${p.name}</h2><small>${p.age} years old, ${p.nat}, ${p.club === null ? 'free agent' : g.clubs[p.club].name}</small></div><div class="ov">${num(M.ovr(p))}<small>Potential ${potText(p, mine)}</small></div><button class="x" data-act="close" aria-label="Close">×</button></header>
+  <p><b>${p.type}.</b> ${M.typeOf(p.type).blurb} ${status(p)}</p><div class="attrs">${M.ATTRS.filter(k => k !== 'gk' || p.pos === 'GK').map(k => `<div class="${M.WEIGHTS[p.pos][k] ? 'key' : ''}"><span>${M.ATTR_NAME[k]}</span><i><u style="width:${p.a[k]}%"></u></i><b>${p.a[k]}</b></div>`).join('')}</div>
+  <dl><div><dt>Value</dt><dd>${M.money(M.value(p))}</dd></div><div><dt>Wage</dt><dd>${M.money(p.wage)} a week</dd></div><div><dt>This season</dt><dd>${p.stats.apps} apps, ${p.stats.goals} goals, ${p.stats.assists} assists</dd></div></dl>${deal.msg ? `<p class="msg" role="status">${deal.msg}</p>` : ''}<footer>${foot}</footer></div></div>`;
+  modal.querySelector<HTMLInputElement>('#amt')?.select();
+}
+
+// ---------- league and club
+function tableHtml(rows: ReturnType<typeof table>, off: number, d: number, small = false) {
+  return `<table class="lg"><thead><tr><th></th><th>Club</th><th>P</th>${small ? '' : '<th>W</th><th>D</th><th>L</th><th>GF</th><th>GA</th>'}<th>GD</th><th>Pts</th>${small ? '' : '<th>Form</th>'}</tr></thead><tbody>${rows.map((r, i) => `<tr class="${r.club === g!.user ? 'me' : ''} ${d === 1 && i + off < 2 ? 'up' : d === 0 && i + off > 9 ? 'down' : ''}"><td>${i + off + 1}</td><td>${clubLine(r.club)}</td><td>${r.p}</td>${small ? '' : `<td>${r.w}</td><td>${r.d}</td><td>${r.l}</td><td>${r.gf}</td><td>${r.ga}</td>`}<td>${r.gf - r.ga > 0 ? '+' : ''}${r.gf - r.ga}</td><td><b>${r.pts}</b></td>${small ? '' : `<td class="form">${r.form.slice(-5).map(x => `<i class="${x}">${x}</i>`).join('')}</td>`}</tr>`).join('')}</tbody></table>`;
+}
+const results = (st: number, d: number) => `<ul class="res">${g!.fixtures.filter(f => f.step === st && f.div === d).map(f => `<li class="${f.h === g!.user || f.a === g!.user ? 'me' : ''}"><span>${clubLine(f.h)}</span><b>${f.hg === undefined ? 'v' : `${f.hg}–${f.ag}`}</b><span>${clubLine(f.a)}</span></li>`).join('')}</ul>`;
+function league() {
+  const steps = [...Array(22)].map((_, i) => i < 11 ? i + 4 : i + 7), st = steps[round];
+  const top = (k: 'goals' | 'assists') => g!.players.filter(p => p.club !== null && playedDiv(g!, p.club) === div && p.stats[k]).sort((a, b) => b.stats[k] - a.stats[k]).slice(0, 8).map(p => `<button data-act="player" data-v="${p.id}">${crest(g!.clubs[p.club!], 18)}<span>${p.name}</span><b>${p.stats[k]}</b></button>`).join('') || '<p class="hint">None yet.</p>';
+  return `<div class="chips">${M.DIVS.map((n, i) => `<button data-act="div" data-v="${i}" aria-pressed="${div === i}">${n}</button>`).join('')}</div><div class="grid lgv"><section>${tableHtml(table(g!, div), 0, div)}<p class="hint">${div ? 'Top two are promoted.' : 'Bottom two are relegated.'}</p></section><section><div class="bar"><button data-act="round" data-v="-1" ${round ? '' : 'disabled'}>Previous</button><b>Round ${round + 1}, ${M.dateOf(g!, st)}</b><button data-act="round" data-v="1" ${round < 21 ? '' : 'disabled'}>Next</button></div>${results(st, div)}</section><section><h3>Top scorers</h3><div class="plist">${top('goals')}</div></section><section><h3>Most assists</h3><div class="plist">${top('assists')}</div></section></div>`;
+}
+function clubView() {
+  const c = me(), l = g!.ledger, r = (n: string, v: number) => `<div><dt>${n}</dt><dd class="${v < 0 ? 'neg' : ''}">${M.money(v)}</dd></div>`, s = g!.settings;
+  return `<div class="grid"><section><h3>Money this season</h3><dl class="led">${r('Tickets', l.gate)}${r('TV and sponsors', l.tv)}${r('Prize money', l.prize)}${r('Player sales', l.sales)}${r('Player signings', -l.buys)}${r('Wages', -l.wages)}<hr>${r('Balance now', c.balance)}</dl><p class="hint">Prize money arrives at the end of the season. ${M.DIVS[c.div]} winners get ${M.money(S.prizeFor(c.div, 1))}.</p></section>
+  <section><h3>Settings</h3><h4>Match length</h4><div class="chips">${[3, 5, 10].map(m => `<button data-act="mins" data-v="${m}" aria-pressed="${s.matchMinutes === m}">${m} minutes</button>`).join('')}</div><label class="chk"><input type="checkbox" data-set="names" ${s.names ? 'checked' : ''}> Show player names on the pitch</label><label class="chk"><input type="checkbox" data-set="autoSubs" ${s.autoSubs ? 'checked' : ''}> Let my assistant make substitutions</label><h4>Save</h4><p class="hint">The game saves itself in this browser after everything you do.</p><button data-act="quit">Back to club selection</button></section>
+  <section class="wide"><h3>History</h3>${g!.history.length ? `<table class="lg"><thead><tr><th>Season</th><th>You finished</th><th>${M.DIVS[0]}</th><th>${M.DIVS[1]}</th><th>Your league's top scorer</th></tr></thead><tbody>${g!.history.map(h => `<tr><td>${h.year}/${(h.year + 1) % 100}</td><td>${ord(h.userPos)}, ${M.DIVS[h.userDiv]}</td><td>${clubLine(h.champ[0])}</td><td>${clubLine(h.champ[1])}</td><td>${h.top.name}, ${h.top.goals}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">Finish a season to start your history.</p>'}</section></div>`;
+}
+
+// ---------- playing
+function openMatch() {
+  const f = S.userFixture(g!)!, bad = S.lineupProblem(g!);
+  if (bad) { view = 'tactics'; render(); toast(bad + ' Fill the gaps or use Pick best team.'); return; }
+  const o = g!.clubs[f.h === g!.user ? f.a : f.h];
+  modal.innerHTML = `<div class="veil"><div class="card pre" role="dialog" aria-label="Match"><div class="vs">${[f.h, f.a].map(id => `<div>${crest(g!.clubs[id], 72)}<b>${g!.clubs[id].name}</b></div>`).join('<i>v</i>')}</div><p>${o.short} line up in ${o.tactic.formation} and play ${o.style}. You're set to ${me().tactic.formation}.</p><footer><button class="go" data-act="watch">Watch (${g!.settings.matchMinutes} min)</button><button data-act="instant">Instant result</button><button data-act="totactics">Change tactics</button></footer></div></div>`;
+}
+function watch() {
+  modal.innerHTML = ''; const f = S.userFixture(g!)!, m = S.makeMatch(g!, f);
+  match = new MatchView(g!, f, m, app, () => { const mm = match!.m; match = null; void finishRound(mm); });
+}
+async function finishRound(m: ReturnType<typeof S.makeMatch>) {
+  busy = true; const st = g!.step, f = S.userFixture(g!)!, rest = g!.fixtures.filter(x => x.step === st && x !== f);
+  S.applyMatch(g!, f, m);
+  let n = 0;
+  for (const x of rest) {
+    modal.innerHTML = `<div class="veil"><div class="card pre"><h2>Full-time: ${g!.clubs[f.h].short} ${f.hg}–${f.ag} ${g!.clubs[f.a].short}</h2><p>Playing the other matches</p><progress max="${rest.length}" value="${n++}"></progress></div></div>`;
+    await new Promise(r => setTimeout(r, 0));
+    const q = S.makeMatch(g!, x); q.runToEnd(); S.applyMatch(g!, x, q);
+  }
+  const d = f.div, goals = (f.scorers ?? []).map(s => `${player(g!, s.p)?.name.split(' ').slice(1).join(' ')} ${s.m}'`).join(', ');
+  K.news(g!, 'match', `${g!.clubs[f.h].short} ${f.hg}–${f.ag} ${g!.clubs[f.a].short}.${goals ? ' ' + goals + '.' : ''}`);
+  const res = results(st, d); S.advance(g!); busy = false; save(); view = 'home'; round = Math.min(21, M.roundOf(st) - 1); div = d; render();
+  const pos = table(g!, d).findIndex(r => r.club === g!.user) + 1;
+  modal.innerHTML = `<div class="veil"><div class="card pre" role="dialog" aria-label="Results"><h2>${g!.clubs[f.h].short} ${f.hg}–${f.ag} ${g!.clubs[f.a].short}</h2><p>${goals || 'No goals.'}</p>${res}${pos ? `<p>You are ${ord(pos)} in the ${M.DIVS[d]}.</p>` : ''}<footer><button class="go" data-act="close">Continue</button></footer></div></div>`;
+}
+
+// ---------- events
+document.addEventListener('click', e => {
+  if (match) return; const el = e.target as HTMLElement, b = el.closest<HTMLElement>('[data-act]'); if (!b || busy) return; const v = b.dataset.v ?? '', c = g ? me() : null;
+  switch (b.dataset.act) {
+    case 'resume': g = load(); view = 'home'; if (g) div = me().div; render(); break;
+    case 'choose': if (load() && !confirm('Start a new game? This replaces your saved game.')) return; g = newGame(+v); K.aiMarket(g); K.news(g, 'info', `Welcome to ${me().name}. The summer transfer window is open.`); view = 'home'; div = me().div; round = 0; save(); render(); break;
+    case 'quit': g = null; render(); break;
+    case 'nav': view = v as View; pick = null; render(); document.querySelector('main')!.scrollTop = 0; break;
+    case 'continue': if (g!.step === M.LAST_STEP) { S.startNextSeason(g!); div = me().div; round = 0; view = 'home'; save(); render(); } else if (S.userFixture(g!)) openMatch(); else { S.advance(g!); save(); render(); } break;
+    case 'watch': watch(); break;
+    case 'instant': { const m = S.makeMatch(g!, S.userFixture(g!)!, false); m.teams.forEach(t => (t.subs = true)); m.runToEnd(); void finishRound(m); break; }
+    case 'totactics': modal.innerHTML = ''; view = 'tactics'; render(); break;
+    case 'close': if (b.classList.contains('veil') && el !== b) return; deal = null; modal.innerHTML = ''; break;
+    case 'player': deal = { pid: +v, stage: 'info', fee: 0, msg: '' }; playerModal(); break;
+    case 'openbid': deal!.stage = 'bid'; deal!.fee = M.value(player(g!, deal!.pid)); playerModal(); break;
+    case 'wage': deal!.stage = 'wage'; playerModal(); break;
+    case 'sign': { const p = player(g!, deal!.pid), err = K.signPlayer(g!, p, deal!.fee, K.wageDemand(g!, p, c!)); if (err) { deal!.msg = err; playerModal(); } else { deal = null; modal.innerHTML = ''; toast(`${p.name} has signed for ${c!.name}.`); save(); render(); } break; }
+    case 'list': { const p = player(g!, +v); p.listed = !p.listed; deal!.msg = p.listed ? 'Up for sale. Offers arrive each week while the window is open.' : ''; save(); render(); playerModal(); break; }
+    case 'release': { const p = player(g!, +v); if (!confirm(`Release ${p.name}? This can't be undone.`)) return; const err = K.release(g!, p); if (err) { deal!.msg = err; playerModal(); } else { deal = null; modal.innerHTML = ''; save(); render(); } break; }
+    case 'offer': toast(K.answerOffer(g!, +v, b.dataset.k as 'accept')); save(); render(); break;
+    case 'sort': sortDir = sortKey === v ? -sortDir : 1; sortKey = v; render(); break;
+    case 'auto': autoPick(g!, c!); pick = null; save(); render(); break;
+    case 'choosep': if (pick?.slot !== undefined) { place(+v, pick.slot); pick = null; } else pick = pick?.pid === +v ? null : { pid: +v }; save(); render(); break;
+    case 'bench': { const i = c!.bench.indexOf(+v); if (i >= 0) c!.bench.splice(i, 1); else if (c!.bench.length >= 7) toast('The bench is full. Take someone off it first.'); else c!.bench.push(+v); save(); render(); break; }
+    case 'duty': c!.tactic.slots[pick!.slot!].duty = v as M.Duty; save(); render(); break;
+    case 'style': Object.assign(c!.tactic, M.STYLES.find(s => s.name === v)!.s); save(); render(); break;
+    case 'div': div = +v; render(); break;
+    case 'round': round += +v; render(); break;
+    case 'mins': g!.settings.matchMinutes = +v as 3; save(); render(); break;
+  }
+});
+document.addEventListener('input', e => {
+  const i = e.target as HTMLInputElement; if (match || !g) return;
+  const k = i.dataset.tac as keyof M.Sliders; if (k) { me().tactic[k] = +i.value; i.parentElement!.querySelector('output')!.textContent = SLIDERS.find(s => s[0] === k)![2][+i.value - 1]; save(); }
+  if (i.dataset.f === 'q') { flt.q = i.value; document.getElementById('mk')!.innerHTML = market(); }
+});
+document.addEventListener('change', e => {
+  const i = e.target as HTMLInputElement; if (match || !g) return;
+  if (i.dataset.tac) render();
+  if (i.dataset.chg === 'formation' && M.FORMATIONS.includes(i.value)) { const c = me(); c.tactic.formation = i.value; c.tactic.slots = M.formationSlots(i.value); autoPick(g, c); pick = null; save(); render(); }
+  const f = i.dataset.f; if (f && f !== 'q') { if (f === 'free') flt.free = i.checked; else { (flt as Record<string, unknown>)[f] = i.value; if (f === 'pos' && flt.type && M.typeOf(flt.type).pos !== (i.value as Pos)) flt.type = ''; } render(); }
+  if (i.dataset.set) { (g.settings as unknown as Record<string, boolean>)[i.dataset.set] = i.checked; save(); }
+});
+document.addEventListener('submit', e => {
+  e.preventDefault(); if (!g || !deal) return; const p = player(g, deal.pid), fee = Math.round(+modal.querySelector<HTMLInputElement>('#amt')!.value), c = me(), own = g.clubs[p.club!].name; deal.fee = fee;
+  if (fee > c.balance) deal.msg = `You only have ${M.money(c.balance)}.`;
+  else { const r = K.bid(g, p, fee); if (r.r === 'accept') { deal.stage = 'wage'; deal.msg = `${own} accept your offer.`; } else if (r.r === 'counter') { deal.msg = `${own} want ${M.money(r.ask)}.`; deal.fee = r.ask; } else deal.msg = g.talks[p.id].blocked ? `${own} have ended talks.` : `${own} turn it down. That's well short of what they want.`; save(); }
+  playerModal();
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && deal) { deal = null; modal.innerHTML = ''; } });
+render();
