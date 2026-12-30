@@ -13,12 +13,14 @@ Saves live in your browser's storage for that address, so keep using the same br
 
 | File | What it does |
 | --- | --- |
-| `src/model.ts` | Positions, player types, ratings, formations, styles, calendar |
-| `src/names.ts` | Invented names, nations and the 24 clubs |
+| `src/model.ts` | Positions, player types, ratings, formations, styles, countries, competition names, calendar |
+| `src/names.ts` | Invented names, nations and the 120 clubs |
 | `src/world.ts` | Generates players, fixtures, line-ups and tables |
-| `src/engine.ts` | The match itself. Every league result comes from here |
+| `src/engine.ts` | The match itself. Your matches and the rest of your division's league matches are played here |
+| `src/comps.ts` | Cups, super cups, continental competitions, qualification and all prize money |
 | `src/market.ts` | Transfers, offers and AI clubs' deals |
-| `src/season.ts` | Money, fitness, promotion, ageing and youth players |
+| `src/season.ts` | Money, fitness, promotion, ageing, youth players, and quick results for every other match |
+| `src/migrate.ts` | Upgrades saves from the old one-country version |
 | `src/main.ts`, `src/ui/` | Screens and the live match view |
 
 ## Checks
@@ -26,6 +28,7 @@ Saves live in your browser's storage for that address, so keep using the same br
     npm run balance               # average goals, shots, upsets, style strength
     npx tsx scripts/sliders.ts    # effect of each tactic slider alone
     npx tsx scripts/restarts.ts   # are players in position at kick-offs, corners and free kicks?
-    npm run seasons               # full season plus 10-year finance checks
+    npm run seasons               # competitions, finances, squads and ageing over 10 seasons
+    npx tsx scripts/calib.ts      # fits the quick results to the match engine
 
 Each uses several CPU cores and takes about a minute. Set `N` or `LANES` to change the sample size or core count.

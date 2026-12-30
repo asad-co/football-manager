@@ -12,15 +12,16 @@ export const NATIONS: Nation[] = [
   { name: 'Hanari', first: s('Ren Haru Kaito Sora Jin Min Tae Daichi Riku Joon Shin Yuto'), a: s('Kuro Taka Mori Haya Sana Ishi Naka Fuji Oka Shira Mina'), b: s('mori zawa hara tani shiro nabe kura zaki no gawa') },
   { name: 'Zahran', first: s('Karim Yasin Samir Nabil Tariq Rayan Farid Hadi Zain Omar Bilal Idir'), a: s('Ben El Bou Ait Al Has Mah Dar'), b: s('karoui madhi zarif naceri tabari halim rashad ghazi souri') },
 ];
-export function makeName(r: Rng): { name: string; nat: string } {
-  const n = r.chance(.4) ? NATIONS[0] : r.pick(NATIONS);
+export function makeName(r: Rng, home = 'Albermoor'): { name: string; nat: string } {
+  const n = r.chance(.45) ? NATIONS.find(x => x.name === home)! : r.pick(NATIONS);
   const a = r.pick(n.a), b = r.pick(n.b);
   const sep = n.name === 'Zahran' ? (a.length <= 3 && r.chance(.6) ? ' ' : '') : '';
   const last = sep ? a + ' ' + b[0].toUpperCase() + b.slice(1) : a + (a.slice(-1) === b[0] && 'aeiou'.includes(b[0]) ? b.slice(1) : b);
   return { name: r.pick(n.first) + ' ' + last, nat: n.name };
 }
 // name, short, code, colours, reputation, stadium, capacity, favourite formation, style
-export const CLUBS: [string, string, string, string, string, number, string, number, string, string][] = [
+type ClubRow = [string, string, string, string, string, number, string, number, string, string];
+export const CLUBS: ClubRow[] = [
   ['Royal Halvern', 'Halvern', 'HAL', '#5b1f8a', '#f2c230', 80, 'The Regent', 58000, '4-3-3', 'Possession'],
   ['Kingsmere United', 'Kingsmere', 'KIN', '#c8202f', '#ffffff', 79, 'Mere Park', 61000, '4-2-3-1', 'High Press'],
   ['Port Calder City', 'Port Calder', 'PCC', '#1c7fc4', '#ffffff', 77, 'Harbour Bowl', 47000, '4-3-3', 'High Press'],
@@ -46,3 +47,23 @@ export const CLUBS: [string, string, string, string, string, number, string, num
   ['Summerleigh', 'Summerleigh', 'SUM', '#f28ab2', '#1b2440', 53, 'Pavilion Road', 9500, '4-3-3', 'Possession'],
   ['Dunmore Harriers', 'Dunmore', 'DUN', '#7a4a1e', '#f5d36b', 52, 'Drovers Field', 9000, '4-1-4-1', 'Counter'],
 ];
+
+// The other four countries, strongest club first: name, short name, stadium. The first 12 start in the top league.
+const ABROAD: string[][] = [
+  ['Vellmonte|Vellmonte|Stadio Aurelio', 'Sporting Marardi|Marardi|Arena dei Venti', 'Corvessa 1904|Corvessa|Stadio del Porto', 'Torrazzi|Torrazzi|Campo Lungo', 'Falcassa|Falcassa|Stadio Falco', 'Virtus Griolino|Griolino|Via Nuova', 'Palanzi|Palanzi|La Conca', 'Rosavani|Rosavani|Stadio delle Rose', 'Lamandro|Lamandro|Lido Vecchio', 'Portofalco|Portofalco|Molo Nord', 'Castelmora|Castelmora|Rocca Alta', 'Montevira|Montevira|Stadio Collina',
+   'Santorelli|Santorelli|Campo Santoro', 'Calvessa|Calvessa|Ponte Vecchia', 'Olmetta|Olmetta|Gli Olmi', 'Pietrarosa|Pietrarosa|La Cava', 'Serravento|Serravento|Passo del Vento', 'Acquafonda|Acquafonda|Le Fonti', 'Lunaverde|Lunaverde|Prato Verde', 'Fontescura|Fontescura|Bosco Scuro', 'Collegrano|Collegrano|I Granai', 'Rivasole|Rivasole|Riva Est', 'Brunaldi|Brunaldi|Vigna Grande', 'Casalento|Casalento|Campo Lento'],
+  ['Atlético Quindosta|Quindosta|Estadio Marea', 'Real Alvosta|Alvosta|Estadio Corona', 'Deportivo Calameda|Calameda|La Alameda', 'Sevandeza|Sevandeza|Estadio Sur', 'União Zarosta|Zarosta|Campo do Farol', 'Tavilho|Tavilho|Ribeira Velha', 'Lindareza|Lindareza|El Mirador', 'Puerto Verano|Verano|Muelle Viejo', 'Marazul|Marazul|Las Olas', 'Costa Palmera|Palmera|Los Palmares', 'Vila Serena|Serena|Campo Sereno', 'San Telario|Telario|El Campanario',
+   'Boca Alta|Boca Alta|La Boca', 'Peñaclara|Peñaclara|La Peña', 'Ribeira Sul|Ribeira|Campo da Ribeira', 'Cabo Viento|Viento|Punta Cabo', 'Monteluz|Monteluz|Cerro Luz', 'Las Garzas|Garzas|La Laguna', 'Arenal Norte|Arenal|Las Dunas', 'Palmadora|Palmadora|El Palmar', 'Ilha Clara|Ilha Clara|Praia Clara', 'Torremar|Torremar|La Torre', 'Campovela|Campovela|Las Velas', 'Riosombra|Riosombra|La Sombra'],
+  ['Haldvik|Haldvik|Nordlys Arena', 'Stormark|Stormark|Stormhallen', 'Bjerksund|Bjerksund|Bjerk Park', 'Lundgaard|Lundgaard|Lunden', 'Grimstrand|Grimstrand|Strandbanen', 'Skogheim|Skogheim|Skogen', 'Dalmark|Dalmark|Dalbanen', 'Vestborg|Vestborg|Vestre Arena', 'Fjellborg|Fjellborg|Fjellbanen', 'Engvik|Engvik|Enga', 'Kvalstrand|Kvalstrand|Kvalbukta', 'Rosendahl|Rosendahl|Rosenbanen',
+   'Nordhavn|Nordhavn|Havnen', 'Isfjell|Isfjell|Isbanen', 'Ulvdal|Ulvdal|Ulvehiet', 'Tindvik|Tindvik|Tinden', 'Havstrand|Havstrand|Sjøbanen', 'Ravnsborg|Ravnsborg|Ravnen', 'Elvheim|Elvheim|Elvebredden', 'Kaldmark|Kaldmark|Kaldbanen', 'Brennholt|Brennholt|Holtet', 'Svartvann|Svartvann|Vannkanten', 'Granheim|Granheim|Granlia', 'Solgaard|Solgaard|Solsiden'],
+  ['Dynamo Vukograd|Vukograd|Stadion Vuk', 'Lokomotiv Kovarin|Kovarin|Stanica', 'Dravengrad|Dravengrad|Dravena Arena', 'Zelenovik|Zelenovik|Zeleni Park', 'Borislavl|Borislavl|Stadion Bora', 'Novarinsk|Novarinsk|Novi Stadion', 'Radovansk|Radovansk|Pod Goru', 'Stovenka|Stovenka|Stovena', 'Kraljin|Kraljin|Kralj Park', 'Perunovo|Perunovo|Perunov Polje', 'Havranik|Havranik|Havran Stadion', 'Zlatogor|Zlatogor|Zlatna Dolina',
+   'Metalist Drenov|Drenov|Livnica', 'Torpedo Kamenik|Kamenik|Kamen Most', 'Bistrovka|Bistrovka|Bistra', 'Orlovik|Orlovik|Orlovo Gnezdo', 'Sokolnik|Sokolnik|Sokol Park', 'Tvrdava|Tvrdava|Stara Tvrdava', 'Crnavoda|Crnavoda|Crna Reka', 'Jasenik|Jasenik|Pod Jasen', 'Vranograd|Vranograd|Vrana', 'Rudar Stolin|Stolin|Rudnik', 'Belomost|Belomost|Beli Most', 'Kostenets SK|Kostenets|Kostanj'],
+];
+/** All 24 clubs of a country. Clubs abroad borrow colours, crowd size and playing style from the lists above, mixed so no two in a league match. */
+export function clubsOf(country: number, rep: number): ClubRow[] {
+  if (country === 0) return CLUBS;
+  return ABROAD[country - 1].map((t, i) => {
+    const [name, short, stadium] = t.split('|'), k = CLUBS[(i * 7 + country * 5) % 24], base = CLUBS[i], st = CLUBS[(i * 5 + country * 7) % 24];
+    return [name, short, short.replace(/ /g, '').slice(0, 3).toUpperCase(), k[3], k[4], base[5] + rep, stadium, Math.round(base[7] * (1 - country * .04) / 500) * 500, st[8], st[9]];
+  });
+}

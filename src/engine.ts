@@ -33,6 +33,8 @@ export class Match {
   ball = { x: PL / 2, y: MID, z: 0, px: PL / 2, py: MID, pz: 0, vx: 0, vy: 0, vz: 0 };
   owner: MP | null = null; restart: Restart | null = null; shot: Shot | null = null;
   goalFlash = 0;
+  /** Penalty shoot-out, filled in at full-time when a knockout match is level. */
+  pens: number[] | null = null; kicks: { team: T; p: Player; ok: boolean }[] = [];
   /** True before each half kicks off, while both teams stand in formation. */
   linedUp = false;
   private poss: T = 0; private lastTouch: MP | null = null; private kicker: MP | null = null; private target: MP | null = null;
@@ -41,7 +43,7 @@ export class Match {
   private chasers: (MP | null)[] = [null, null]; private path: { x: number; y: number; z: number; t: number }[] = [];
   private aiIn = 0; private lineX = [0, 0]; private kickFirst: T;
 
-  constructor(home: Setup, away: Setup, seed: number) {
+  constructor(home: Setup, away: Setup, seed: number, private opt: { knockout?: boolean; neutral?: boolean } = {}) {
     this.r = new Rng(seed);
     this.teams = [home, away].map(t => ({ ...t, tactic: structuredClone(t.tactic) }));
     this.bench = [[...home.bench], [...away.bench]];
@@ -62,7 +64,7 @@ export class Match {
   }
   private slotPos(t: T, s: number): Pos { const q = this.teams[t].tactic.slots[s]; return s === 0 ? 'GK' : posAt(q.x, q.y); }
   private refresh(m: MP) {
-    const f = familiarity(m.p.pos, m.pos) * (.78 + .22 * m.energy / 100) * (m.team === 0 ? 1.012 : 1) * (1 + (m.p.form - 6.7) * .012);
+    const f = familiarity(m.p.pos, m.pos) * (.78 + .22 * m.energy / 100) * (m.team === 0 && !this.opt.neutral ? 1.012 : 1) * (1 + (m.p.form - 6.7) * .012);
     for (const k of ATTRS) m.a[k] = (.64 + (m.p.a[k] / 100 - .64) * SPREAD) * f;
   }
   private say(team: T, kind: Ev['kind'], text: string, pid?: number) { this.events.push({ min: this.minute, team, kind, text, pid }); }
@@ -138,7 +140,7 @@ export class Match {
       this.finished = true;
       for (const m of this.all()) m.mins = this.time - m.from;
       this.say(0, 'info', `Full-time: ${this.teams[0].name} ${this.score[0]}–${this.score[1]} ${this.teams[1].name}.`);
-      this.finalRatings(); return;
+      this.finalRatings(); if (this.opt.knockout && this.score[0] === this.score[1]) this.shootout(); return;
     }
     const b = this.ball; b.px = b.x; b.py = b.y; b.pz = b.z;
     for (const m of this.all()) { m.px = m.x; m.py = m.y; m.stun -= dt; m.cool -= dt; m.run -= dt; m.runCd -= dt; m.dive -= dt; }
@@ -655,6 +657,17 @@ export class Match {
       const tired = this.on[t].filter(m => m.slot !== 0).map(m => { const s = this.bestSub(t, m); return { m, s, gain: s ? this.fit(s, m.pos) * (.78 + .22 * s.fit / 100) - this.fit(m.p, m.pos) * (.78 + .22 * m.energy / 100) : -99 }; }).sort((a, b) => b.gain - a.gain)[0];
       if (tired?.s && (tired.gain > -1 || tired.m.energy < 55)) this.sub(t, tired.m.p.id, tired.s.id);
     }
+  }
+  private shootout() {
+    const order = ([0, 1] as T[]).map(t => [...this.on[t]].sort((a, b) => (a.slot ? 0 : 1) - (b.slot ? 0 : 1) || b.p.a.sho - a.p.a.sho).map(m => m.p));
+    const gk = ([0, 1] as T[]).map(t => this.on[t].find(m => m.slot === 0)?.p.a.gk ?? 20), first: T = this.r.chance(.5) ? 0 : 1, n = [0, 0], s = [0, 0];
+    const over = () => n[0] >= 5 && n[1] >= 5 ? n[0] === n[1] && s[0] !== s[1] : ([0, 1] as T[]).some(t => s[t] > s[1 - t] + 5 - n[1 - t]);
+    for (let i = 0; !over() && i < 60; i++) {
+      const t = (i % 2 ? 1 - first : first) as T, p = order[t][n[t] % order[t].length];
+      const ok = this.r.chance(clamp(.76 + (p.a.sho - gk[1 - t]) * .004, .5, .92)); n[t]++; if (ok) s[t]++; this.kicks.push({ team: t, p, ok });
+    }
+    if (s[0] === s[1]) s[this.r.chance(.5) ? 0 : 1]++; // never seen in practice, but a tie must end
+    this.pens = s; const w = s[0] > s[1] ? 0 : 1; this.say(w, 'info', `${this.teams[w].name} win ${s[w]}–${s[1 - w]} on penalties.`);
   }
   private finalRatings() {
     for (const t of [0, 1] as T[]) { const d = Math.sign(this.score[t] - this.score[1 - t]), clean = this.score[1 - t] === 0; for (const m of this.everyone()) if (m.team === t) { m.rating += d * .22 + (clean && ['GK', 'CB', 'FB'].includes(m.pos) ? .35 : 0); m.rating = clamp(m.rating, 3, 10); } }

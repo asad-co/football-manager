@@ -44,8 +44,9 @@ const W: Record<Pos, Partial<Attrs>> = {
 };
 export const WEIGHTS = W;
 
-export interface SeasonStats { apps: number; goals: number; assists: number; rating: number; yellow: number; red: number }
-export const freshStats = (): SeasonStats => ({ apps: 0, goals: 0, assists: 0, rating: 0, yellow: 0, red: 0 });
+export interface SeasonStats { apps: number; goals: number; assists: number; rating: number; yellow: number; red: number; lg: number; la: number }
+/** goals and assists count every competition; lg and la are the league only. */
+export const freshStats = (): SeasonStats => ({ apps: 0, goals: 0, assists: 0, rating: 0, yellow: 0, red: 0, lg: 0, la: 0 });
 
 export interface Player {
   id: number; name: string; nat: string; age: number; pos: Pos; type: string;
@@ -127,29 +128,77 @@ export interface Club {
   rep: number; stadium: string; cap: number; balance: number; wageCap: number;
   tactic: Tactic; style: string; lineup: number[]; bench: number[];
 }
-export interface Fixture { step: number; div: number; h: number; a: number; hg?: number; ag?: number; att?: number; scorers?: { c: number; p: number; m: number }[] }
+/** L league, C league cup, S super cup, E continental. */
+export type Kind = 'L' | 'C' | 'S' | 'E';
+export interface Fixture {
+  step: number; kind: Kind;
+  div: number;          // L and C: division 0-9. S: country 0-4. E: competition 0-2
+  rd: number;           // L: round 1-22. C: 0-3. E: 0-4 group rounds, 5 quarter-final, 6 semi-final, 7 final
+  grp?: number; h: number; a: number; neutral?: boolean; hg?: number; ag?: number; pens?: number[]; att?: number; scorers?: { c: number; p: number; m: number }[];
+}
 export interface Offer { id: number; player: number; from: number; fee: number; max: number }
 export interface News { step: number; year: number; text: string; kind: 'info' | 'deal' | 'match' | 'warn' }
 export interface Ledger { gate: number; tv: number; prize: number; sales: number; buys: number; wages: number }
 export interface Settings { matchMinutes: 3 | 5 | 10; names: boolean; autoSubs: boolean }
+export interface Prize { step: number; label: string; amount: number }
+export interface Season { year: number; champ: number[]; userPos: number; userDiv: number; top: { name: string; goals: number; club: string }; cups?: number[]; euro?: number[]; won?: string[]; prize?: number }
 export interface Game {
-  version: 1; seed: number; year: number; step: number; user: number;
+  version: 2; seed: number; year: number; step: number; user: number;
   clubs: Club[]; players: Player[]; nextId: number; fixtures: Fixture[];
   news: News[]; offers: Offer[]; talks: Record<number, { bids: number; blocked: boolean }>;
-  ledger: Ledger; settings: Settings;
-  history: { year: number; champ: number[]; userPos: number; userDiv: number; top: { name: string; goals: number; club: string } }[];
-  review: Review | null;
+  ledger: Ledger; prizes: Prize[]; settings: Settings;
+  euro: number[][];     // the 15 clubs in each continental competition this season
+  nextEuro: number[][]; // who has qualified for next season, once this one ends
+  history: Season[]; review: Review | null;
 }
-export interface Review { champs: number[]; up: number[]; down: number[]; pos: number; prize: number; changes: { name: string; from: number; to: number }[]; retired: string[]; youth: string[] }
+export interface Review { champs: number[]; up: number[]; down: number[]; pos: number; prize: number; total: number; won: string[]; euro: number | null; changes: { name: string; from: number; to: number }[]; retired: string[]; youth: string[] }
 
-export const LAST_STEP = 29, STEPS = 29;
-export const DIVS = ['Crown League', 'Shield League'];
-export const windowOpen = (s: number) => s <= 3 ? 'Summer' : s >= 15 && s <= 17 ? 'Winter' : null;
-export const isMatchStep = (s: number) => (s >= 4 && s <= 14) || (s >= 18 && s <= 28);
-export const roundOf = (s: number) => s <= 14 ? s - 3 : s - 6;
+// ---------- countries, leagues and cups
+export interface Country { name: string; league: string; rep: number; money: number }
+/** rep shifts the strength of every club in the country; money scales its domestic prizes. */
+export const COUNTRIES: Country[] = [
+  { name: 'Albermoor', league: 'Crown League', rep: 0, money: 1 },
+  { name: 'Valdora', league: 'Aurora League', rep: -1, money: .95 },
+  { name: 'Costa Brisa', league: 'Coral League', rep: -1.5, money: .9 },
+  { name: 'Norvik', league: 'Frost League', rep: -3, money: .8 },
+  { name: 'Ostravia', league: 'Iron League', rep: -4, money: .75 },
+];
+/** Division numbers run country by country: 0 Crown League, 1 Crown League B, 2 Aurora League... */
+export const DIVS = COUNTRIES.flatMap(c => [c.league, c.league + ' B']);
+export const countryOf = (div: number) => div >> 1, tierOf = (div: number) => div & 1;
+const stem = (c: number) => COUNTRIES[c].league.replace(' League', '');
+export const cupName = (div: number) => stem(countryOf(div)) + ' Cup' + (tierOf(div) ? ' B' : '');
+export const superName = (c: number) => stem(c) + ' Super Cup';
+export const EUROS = ['Titans League', 'Meridian League', 'Pioneer League'];
+export const EURO_WHO = ['the top three', '4th to 6th', '7th to 9th'];
+export const CUP_ROUNDS = ['First round', 'Quarter-final', 'Semi-final', 'Final'];
+export const euroRound = (rd: number) => rd < 5 ? `Group round ${rd + 1}` : CUP_ROUNDS[rd - 4];
+export const compName = (f: Fixture) => f.kind === 'L' ? DIVS[f.div] : f.kind === 'C' ? cupName(f.div) : f.kind === 'S' ? superName(f.div) : EUROS[f.div];
+export const roundName = (f: Fixture) => f.kind === 'L' ? `Round ${f.rd}` : f.kind === 'C' ? CUP_ROUNDS[f.rd] : f.kind === 'S' ? 'One match' : euroRound(f.rd);
+export const isKnockout = (f: Fixture) => f.kind === 'C' || f.kind === 'S' || (f.kind === 'E' && f.rd >= 5);
+export const winner = (f: Fixture) => f.hg === undefined ? null : f.hg !== f.ag ? (f.hg > f.ag! ? f.h : f.a) : f.pens ? (f.pens[0] > f.pens[1] ? f.h : f.a) : null;
+export const scoreText = (f: Fixture) => f.hg === undefined ? 'v' : `${f.hg}–${f.ag}`;
+
+// ---------- calendar. Weeks: s summer window, w winter window, L league, C cup, E continental, S super cup, X season end
+const PLAN = 'ssssLLELCLELLELCLELELLwwwLLELCLLELLCLLLLSEX';
+export const LAST_STEP = PLAN.length - 1, STEPS = LAST_STEP;
+const DAYS: Date[] = [];
+{
+  const at = (y: number, m: number, d: number) => new Date(2000 + y, m, d); let last = at(0, 6, 4);
+  [...PLAN].forEach((k, i) => {
+    const p = PLAN[i - 1], add = (n: number) => new Date(last.getFullYear(), last.getMonth(), last.getDate() + n);
+    last = i === 0 ? last : k === 's' ? add(9) : i === 4 ? at(0, 7, 14) : k === 'w' ? (p === 'w' ? add(9) : at(0, 11, 18)) : p === 'w' ? at(1, 0, 14) : k === 'E' || k === 'C' ? add(4) : k === 'L' && (p === 'E' || p === 'C') ? add(7) : k === 'L' ? add(9) : add(6);
+    DAYS.push(last);
+  });
+}
+export const windowOpen = (s: number) => PLAN[s] === 's' ? 'Summer' : PLAN[s] === 'w' ? 'Winter' : null;
+export const windowWeek = (s: number) => { const k = PLAN[s], a = PLAN.indexOf(k); return { week: s - a + 1, of: PLAN.lastIndexOf(k) - a + 1 }; };
+export const kindAt = (s: number): Kind | null => 'LCSE'.includes(PLAN[s]) ? PLAN[s] as Kind : null;
+/** Every date on which a kind of match is played, in order. */
+export const stepsOf = (k: Kind) => [...PLAN].flatMap((c, i) => c === k ? [i] : []);
+export const LEAGUE_STEPS = stepsOf('L'), CUP_STEPS = stepsOf('C'), EURO_STEPS = stepsOf('E'), SUPER_STEP = stepsOf('S')[0];
 export function dateOf(g: Game, s = g.step) {
-  const d = s <= 3 ? [6, 4 + s * 9] : s <= 14 ? [7, 14 + (s - 4) * 12] : s <= 17 ? [12, 3 + (s - 15) * 11] : [13, 4 + (s - 18) * 10];
-  return new Date(g.year, d[0], d[1]).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  const d = DAYS[s]; return new Date(g.year + d.getFullYear() - 2000, d.getMonth(), d.getDate()).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 export const money = (n: number) => {
   const a = Math.abs(n), s = n < 0 ? '−' : '';

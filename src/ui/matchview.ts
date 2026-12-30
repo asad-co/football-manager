@@ -7,7 +7,8 @@ import { crest, fitBar, ink, kits, posTag, sliders, SLIDERS } from './bits';
 const STOPPAGES = 50;
 
 export class MatchView {
-  m: Match; side: 0 | 1; paused = false; speed = 1; tab: 'feed' | 'tactics' | 'subs' | 'stats' = 'feed';
+  m: Match; side: 0 | 1; paused = false; speed = 1; tab: 'feed' | 'tactics' | 'subs' | 'stats' | 'pens' = 'feed';
+  private kick = 0; private kickT = 0; // penalties shown so far in a shoot-out
   private raf = 0; private acc = 0; private last = 0; private shown = -1; private kit: [string, string]; private out = 0; private ro: ResizeObserver; private ended = false;
   constructor(private g: Game, f: Fixture, m: Match, private root: HTMLElement, private done: () => void) {
     this.m = m; this.side = f.h === g.user ? 0 : 1;
@@ -20,7 +21,7 @@ export class MatchView {
     this.ro = new ResizeObserver(() => this.draw(1)); this.ro.observe(root.querySelector('.field')!);
     this.panel(); this.last = performance.now(); this.raf = requestAnimationFrame(this.loop);
   }
-  destroy() { cancelAnimationFrame(this.raf); this.ro.disconnect(); this.root.onclick = null; this.root.oninput = null; }
+  destroy() { cancelAnimationFrame(this.raf); clearInterval(this.kickT); this.ro.disconnect(); this.root.onclick = null; this.root.oninput = null; }
   private loop = (now: number) => {
     const dt = Math.min(.1, (now - this.last) / 1000); this.last = now;
     if (!this.paused && !this.m.finished) {
@@ -36,11 +37,20 @@ export class MatchView {
   private $(id: string) { return this.root.querySelector<HTMLElement>('#' + id)!; }
   private pause(p: boolean, label = 'Play') { this.paused = p; const b = this.$('pp'); b.textContent = p ? label : 'Pause'; b.classList.toggle('go', p); if (this.tab === 'tactics') this.panel(); }
   private end() {
-    if (this.ended) return; this.ended = true; cancelAnimationFrame(this.raf); this.hud(); this.tab = 'stats'; this.panel();
+    if (this.ended) return; this.ended = true; cancelAnimationFrame(this.raf);
+    if (this.m.pens) {
+      this.root.querySelector('.tabs')!.insertAdjacentHTML('beforeend', '<button data-m="tab" data-v="pens">Penalties</button>');
+      this.tab = 'pens'; this.hud(); this.panel(); this.root.querySelector('.ctl')!.innerHTML = '<button data-m="pens">Skip to the end of the shoot-out</button>';
+      this.kickT = window.setInterval(() => { this.kick++; this.panel(); this.hud(); if (this.kick >= this.m.kicks.length) this.wrap(); }, 1100); return;
+    }
+    this.wrap();
+  }
+  private wrap() {
+    clearInterval(this.kickT); this.kick = this.m.kicks.length; this.tab = this.m.pens ? 'pens' : 'stats'; this.hud(); this.panel();
     this.root.querySelector('.ctl')!.innerHTML = '<button class="go" data-m="finish">Continue to results</button>';
   }
   private hud() {
-    const m = this.m; this.$('sc').textContent = `${m.score[0]}–${m.score[1]}`; this.$('clk').textContent = m.finished ? 'Full-time' : m.half === 2 && this.paused && m.time < MATCH_SECONDS / 2 + .1 ? 'Half-time' : `${m.minute}'`;
+    const m = this.m; this.$('sc').textContent = `${m.score[0]}–${m.score[1]}`; this.$('clk').textContent = m.pens ? (this.kick < m.kicks.length ? 'Penalties' : `${m.pens[0]}–${m.pens[1]} on penalties`) : m.finished ? 'Full-time' : m.half === 2 && this.paused && m.time < MATCH_SECONDS / 2 + .1 ? 'Half-time' : `${m.minute}'`;
     if (m.events.length !== this.shown) { this.shown = m.events.length; const e = m.events[m.events.length - 1], t = this.root.querySelector('#tick'); if (t) t.textContent = e.text; if (this.tab === 'feed' || e.kind === 'sub' || e.kind === 'injury') this.panel(); }
     if (this.tab === 'stats' && !m.finished && Math.random() < .03) this.panel();
   }
@@ -50,6 +60,7 @@ export class MatchView {
       case 'pause': this.pause(!this.paused); break;
       case 'speed': this.speed = +v; this.root.querySelectorAll<HTMLElement>('[data-m=speed]').forEach(x => x.setAttribute('aria-pressed', String(x === b))); break;
       case 'skip': this.m.runToEnd(); this.draw(1); this.end(); break;
+      case 'pens': this.wrap(); break;
       case 'tab': this.tab = v as typeof this.tab; this.panel(); break;
       case 'out': this.out = this.out === +v ? 0 : +v; this.panel(); break;
       case 'in': if (this.out && this.m.sub(this.side, this.out, +v)) { this.out = 0; this.panel(); } break;
@@ -65,8 +76,12 @@ export class MatchView {
   private panel() {
     this.root.querySelectorAll<HTMLElement>('[data-m=tab]').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.v === this.tab)));
     const m = this.m, el = this.$('mp'), t = m.teams[this.side].tactic;
-    if (this.tab === 'feed') el.innerHTML = `<ol class="feed">${[...m.events].reverse().map(e => `<li class="${e.kind}"><b>${e.min}'</b><span>${e.text}</span></li>`).join('')}</ol>`;
+    if (this.tab === 'feed') el.innerHTML = `<ol class="feed">${(m.pens && this.kick < m.kicks.length ? m.events.slice(0, -1) : [...m.events]).reverse().map(e => `<li class="${e.kind}"><b>${e.min}'</b><span>${e.text}</span></li>`).join('')}</ol>`;
     if (this.tab === 'tactics') el.innerHTML = `<p class="hint">Changes are for this match only.${this.paused && !m.linedUp ? ' Players move into the new shape when you press Play.' : ''}</p><h4>Style</h4><div class="chips">${M.STYLES.map(s => `<button data-m="style" data-v="${s.name}" title="${s.blurb}" aria-pressed="${SLIDERS.every(([k]) => s.s[k] === t[k])}">${s.name}</button>`).join('')}</div>${sliders(t, 'live')}<h4>Formation</h4><div class="chips">${M.FORMATIONS.map(f => `<button data-m="form" data-v="${f}" aria-pressed="${f === t.formation}">${f}</button>`).join('')}</div>`;
+    if (this.tab === 'pens') {
+      const seen = m.kicks.slice(0, this.kick), n = (t: number) => seen.filter(k => k.team === t && k.ok).length;
+      el.innerHTML = `<h3>Penalty shoot-out</h3>${[0, 1].map(t => `<div class="so"><b>${m.teams[t].name}</b><strong>${n(t)}</strong><p>${seen.filter(k => k.team === t).map(k => `<i class="${k.ok ? 'in' : 'out'}" title="${k.p.name}">${k.ok ? '✓' : '✕'}</i>`).join('')}</p></div>`).join('')}<ol class="feed">${[...seen].reverse().map(k => `<li><b>${k.ok ? '✓' : '✕'}</b><span>${k.p.name} (${m.teams[k.team].name}) ${k.ok ? 'scores' : 'misses'}.</span></li>`).join('') || '<li><span></span><span>The first taker walks up.</span></li>'}</ol>`;
+    }
     if (this.tab === 'subs') el.innerHTML = `<p class="hint">${m.subsLeft[this.side]} substitutions left. ${this.out ? 'Now choose who comes on.' : 'Choose who comes off.'}</p>
       <div class="plist">${[...m.on[this.side]].sort((a, b) => a.slot - b.slot).map(q => `<button data-m="out" data-v="${q.p.id}" aria-pressed="${this.out === q.p.id}">${posTag(q.pos)}<span>${q.p.name}${q.yellow ? ' <i class="yc"></i>' : ''}</span>${fitBar(q.energy)}<b>${q.rating.toFixed(1)}</b></button>`).join('')}</div>
       <h4>Bench</h4><div class="plist">${m.bench[this.side].map(p => `<button data-m="in" data-v="${p.id}" ${this.out && m.subsLeft[this.side] ? '' : 'disabled'}>${posTag(p.pos)}<span>${p.name}<small>${p.type}</small></span>${fitBar(p.fit)}<b>${M.ovr(p)}</b></button>`).join('') || '<p class="hint">Nobody left on the bench.</p>'}</div>`;
