@@ -3,7 +3,7 @@ import '@fontsource/barlow-condensed/500.css'; import '@fontsource/barlow-conden
 import './style.css';
 import * as M from './model';
 import type { Game, Player, Pos } from './model';
-import { autoPick, available, newGame, playedDiv, player, squad, table, tidyLineup, wageBill } from './world';
+import { autoLineup, available, newGame, playedDiv, player, squad, table, tidyLineup, wageBill } from './world';
 import * as K from './market';
 import * as S from './season';
 import { playSeconds } from './engine';
@@ -174,17 +174,23 @@ function league() {
 const playedDivs = () => new Map(g!.fixtures.filter(f => f.kind === 'L' && f.rd === 1).flatMap(f => [[f.h, f.div], [f.a, f.div]] as [number, number][]));
 function clubView() {
   const s = g!.settings, A = M.countryOf(me().div) * 2;
-  return `<div class="grid"><section><h3>Settings</h3><h4>Match length</h4><div class="chips">${[3, 5, 10, 20].map(m => `<button data-act="mins" data-v="${m}" aria-pressed="${s.matchMinutes === m}">${m} minutes</button>`).join('')}</div><p class="hint">For the whole match. Play runs at the same speed on every setting, and longer matches have more of it.</p><label class="chk"><input type="checkbox" data-set="names" ${s.names ? 'checked' : ''}> Show player names on the pitch</label><label class="chk"><input type="checkbox" data-set="autoSubs" ${s.autoSubs ? 'checked' : ''}> Let my assistant make substitutions</label></section>
+  return `<div class="grid"><section><h3>Settings</h3><h4>Match length</h4><div class="chips">${[3, 5, 10, 20].map(m => `<button data-act="mins" data-v="${m}" aria-pressed="${s.matchMinutes === m}">${m} minutes</button>`).join('')}</div><p class="hint">For the whole match. Play runs at the same speed on every setting, and longer matches have more of it.</p><label class="chk"><input type="checkbox" data-set="names" ${s.names ? 'checked' : ''}> Show player names on the pitch</label><label class="chk"><input type="checkbox" data-set="autoSubs" ${s.autoSubs ? 'checked' : ''}> Let my assistant make substitutions</label><label class="chk"><input type="checkbox" data-set="sound" ${s.sound !== false ? 'checked' : ''}> Match sound</label></section>
   <section><h3>Save</h3><p class="hint">The game saves itself in this browser after everything you do.</p><button data-act="quit">Back to club selection</button></section>
   <section class="wide scroll"><h3>History</h3>${g!.history.length ? `<table class="lg"><thead><tr><th>Season</th><th>You finished</th><th>You won</th><th>Prize money</th><th>${M.DIVS[A]}</th><th>${M.DIVS[A + 1]}</th><th>${M.cupName(A)}</th><th>${M.EUROS[0]}</th><th>Your league's top scorer</th></tr></thead><tbody>${g!.history.map(h => `<tr><td>${h.year}/${(h.year + 1) % 100}</td><td>${ord(h.userPos)}, ${M.DIVS[h.userDiv]}</td><td>${h.won?.join(', ') || '–'}</td><td>${h.prize === undefined ? '–' : M.money(h.prize)}</td><td>${clubLine(h.champ[0])}</td><td>${clubLine(h.champ[1])}</td><td>${h.cups ? clubLine(h.cups[0]) : '–'}</td><td>${h.euro ? clubLine(h.euro[0]) : '–'}</td><td>${h.top.name}, ${h.top.goals}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">Finish a season to start your history.</p>'}</section></div>`;
 }
 
 // ---------- playing
-function openMatch() {
-  const f = S.userFixture(g!)!, bad = S.lineupProblem(g!);
-  if (bad) { view = 'tactics'; render(); toast(bad + ' Fill the gaps or use Pick best team.'); return; }
-  const o = g!.clubs[f.h === g!.user ? f.a : f.h];
-  modal.innerHTML = `<div class="veil"><div class="card pre" role="dialog" aria-label="Match"><p><b>${M.compName(f)}</b>, ${M.roundName(f).toLowerCase()}${f.neutral ? ', neutral ground' : ''}</p><div class="vs">${[f.h, f.a].map(id => `<div>${crest(g!.clubs[id], 72)}<b>${g!.clubs[id].name}</b></div>`).join('<i>v</i>')}</div><p>${o.short} line up in ${o.tactic.formation} and play ${o.style}. You're set to ${me().tactic.formation}.${M.isKnockout(f) ? ' If it ends level, penalties decide it.' : ''}</p><footer><button class="go" data-act="watch">Watch (${g!.settings.matchMinutes} min)</button><button data-act="instant">Instant result</button><button data-act="totactics">Change tactics</button></footer></div></div>`;
+function openMatch(note = '') {
+  const f = S.userFixture(g!)!, bad = S.lineupProblem(g!), c = me(), o = g!.clubs[f.h === g!.user ? f.a : f.h];
+  const team = c.lineup.map((id, i) => { const p = id ? player(g!, id) : null, pos = M.slotPos(c.tactic, i); return `<div>${posTag(pos)}<span>${p ? p.name : 'Empty'}</span>${p ? fitBar(p.fit) + `<b>${Math.round(M.ratingAt(p, pos))}</b>` : ''}</div>`; }).join('');
+  modal.innerHTML = `<div class="veil"><div class="card pre" role="dialog" aria-label="Match"><p><b>${M.compName(f)}</b>, ${M.roundName(f).toLowerCase()}${f.neutral ? ', neutral ground' : ''}</p><div class="vs">${[f.h, f.a].map(id => `<div>${crest(g!.clubs[id], 72)}<b>${g!.clubs[id].name}</b></div>`).join('<i>v</i>')}</div><p>${o.short} line up in ${o.tactic.formation} and play ${o.style}.${M.isKnockout(f) ? ' If it ends level, penalties decide it.' : ''}</p>
+    <div class="prexi"><header><b>Your team, ${c.tactic.formation}</b><button data-act="autoxi">Auto line-up</button></header><div class="plist">${team}</div>${bad ? `<p class="warn">${bad}</p>` : `<p class="hint">${note || 'Auto line-up picks the best team for your formation and rests tired players.'}</p>`}</div>
+    <footer><button class="go" data-act="watch" ${bad ? 'disabled' : ''}>Watch (${g!.settings.matchMinutes} min)</button><button data-act="instant" ${bad ? 'disabled' : ''}>Instant result</button><button data-act="totactics">Change tactics</button></footer></div></div>`;
+}
+function autoXI() {
+  const c = me(), was = [...c.lineup], nm = (id: number) => player(g!, id).name.split(' ').slice(1).join(' '); autoLineup(g!, c); pick = null; save(); render();
+  const on = c.lineup.filter(id => id && !was.includes(id)).map(nm), off = was.filter(id => id && !c.lineup.includes(id)).map(nm);
+  openMatch(on.length ? `In: ${on.join(', ')}.${off.length ? ` Out: ${off.join(', ')}.` : ''}` : 'This is already your best team.');
 }
 function watch() {
   modal.innerHTML = ''; const f = S.userFixture(g!)!, m = S.makeMatch(g!, f, false, playSeconds(g!.settings.matchMinutes));
@@ -239,7 +245,8 @@ document.addEventListener('click', e => {
     case 'release': { const p = player(g!, +v); if (!confirm(`Release ${p.name}? This can't be undone.`)) return; const err = K.release(g!, p); if (err) { deal!.msg = err; playerModal(); } else { deal = null; modal.innerHTML = ''; save(); render(); } break; }
     case 'offer': toast(K.answerOffer(g!, +v, b.dataset.k as 'accept')); save(); render(); break;
     case 'sort': sortDir = sortKey === v ? -sortDir : 1; sortKey = v; render(); break;
-    case 'auto': autoPick(g!, c!); pick = null; save(); render(); break;
+    case 'autoxi': autoXI(); break;
+    case 'auto': autoLineup(g!, c!); pick = null; save(); render(); break;
     case 'choosep': if (pick?.slot !== undefined) { place(+v, pick.slot); pick = null; } else pick = pick?.pid === +v ? null : { pid: +v }; save(); render(); break;
     case 'bench': { const i = c!.bench.indexOf(+v); if (i >= 0) c!.bench.splice(i, 1); else if (c!.bench.length >= 7) toast('The bench is full. Take someone off it first.'); else c!.bench.push(+v); save(); render(); break; }
     case 'duty': c!.tactic.slots[pick!.slot!].duty = v as M.Duty; save(); render(); break;
@@ -261,7 +268,7 @@ document.addEventListener('change', e => {
   if (i.dataset.tac) render();
   if (i.dataset.chg === 'country') { div = +i.value * 2; render(); }
   if (i.dataset.chg === 'cupCountry') { cupIn = +i.value; cup = { kind: 'C', div: cupIn * 2 }; render(); }
-  if (i.dataset.chg === 'formation' && M.FORMATIONS.includes(i.value)) { const c = me(); c.tactic.formation = i.value; c.tactic.slots = M.formationSlots(i.value); autoPick(g, c); pick = null; save(); render(); }
+  if (i.dataset.chg === 'formation' && M.FORMATIONS.includes(i.value)) { const c = me(); c.tactic.formation = i.value; c.tactic.slots = M.formationSlots(i.value); autoLineup(g, c); pick = null; save(); render(); }
   const f = i.dataset.f; if (f && f !== 'q') { if (f === 'free') flt.free = i.checked; else { (flt as Record<string, unknown>)[f] = i.value; if (f === 'pos' && flt.type && M.typeOf(flt.type).pos !== (i.value as Pos)) flt.type = ''; } render(); }
   if (i.dataset.set) { (g.settings as unknown as Record<string, boolean>)[i.dataset.set] = i.checked; save(); }
 });

@@ -93,9 +93,9 @@ export function leagueFixtures(g: Game, r: Rng, divs = M.DIVS.map((_, i) => i)) 
 }
 
 /** Greedy best XI for a tactic. */
-export function pickXI(pool: Player[], t: Tactic) {
+export function pickXI(pool: Player[], t: Tactic, worth = (p: Player, rating: number) => rating * (.6 + .4 * p.fit / 100) + (p.form - 6.7)) {
   const pairs: { s: number; p: Player; v: number }[] = [];
-  for (let s = 0; s < 11; s++) for (const p of pool) pairs.push({ s, p, v: M.ratingAt(p, M.slotPos(t, s)) * (.6 + .4 * p.fit / 100) + (p.form - 6.7) });
+  for (let s = 0; s < 11; s++) for (const p of pool) pairs.push({ s, p, v: worth(p, M.ratingAt(p, M.slotPos(t, s))) });
   pairs.sort((a, b) => b.v - a.v);
   const xi: number[] = Array(11).fill(0), used = new Set<number>();
   for (const { s, p } of pairs) if (!xi[s] && !used.has(p.id)) { xi[s] = p.id; used.add(p.id); }
@@ -107,6 +107,18 @@ export function pickXI(pool: Player[], t: Tactic) {
 export function autoPick(g: Game, c: Club) {
   const { xi, bench } = pickXI(squad(g, c.id).filter(available), c.tactic);
   c.lineup = xi; c.bench = bench;
+}
+/** The manager's own team, picked with tiredness in mind: the chosen formation, the best player for each place, and worn-out players rested. */
+export function autoLineup(g: Game, c: Club) {
+  const pool = squad(g, c.id).filter(available), t = c.tactic, worth = (p: Player, rating: number) => rating - (100 - p.fit) * .41 - Math.max(0, 65 - p.fit) * .5 + (p.form - 6.7) * 2; // the match engine's own cost of tiredness, plus a reason to rest anyone exhausted
+  const { xi } = pickXI(pool, t, worth), at = (id: number, s: number) => { const p = pool.find(q => q.id === id); return p ? worth(p, M.ratingAt(p, M.slotPos(t, s))) : -99; };
+  for (let better = true, n = 0; better && n < 40; n++) { // try every swap and every replacement until nothing helps
+    better = false;
+    for (let a = 0; a < 11; a++) for (let b = a + 1; b < 11; b++) if (at(xi[a], b) + at(xi[b], a) > at(xi[a], a) + at(xi[b], b) + .01) { [xi[a], xi[b]] = [xi[b], xi[a]]; better = true; }
+    for (let a = 0; a < 11; a++) for (const p of pool) if (!xi.includes(p.id) && at(p.id, a) > at(xi[a], a) + .01) { xi[a] = p.id; better = true; }
+  }
+  const rest = pool.filter(p => !xi.includes(p.id)).sort((a, b) => worth(b, M.ovr(b)) - worth(a, M.ovr(a))), gk = rest.find(p => p.pos === 'GK');
+  c.lineup = xi; c.bench = [...(gk ? [gk] : []), ...rest.filter(p => p.pos !== 'GK')].slice(0, 7).map(p => p.id);
 }
 /** Remove players who left or can't play, keeping everything else the manager chose. */
 export function tidyLineup(g: Game, c: Club) {
