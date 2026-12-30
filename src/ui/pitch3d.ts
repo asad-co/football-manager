@@ -1,8 +1,9 @@
 // The 3D match view. It only draws what the engine reports; nothing here affects the result.
 import * as T from 'three';
-import { PL, PW, type MP, type Match } from '../engine';
+import { DT, KIDS, PL, PW, type MP, type Match } from '../engine';
 import type { Club } from '../model';
 import { ink } from './bits';
+import { ARMS_UP, HOLD, OVERHEAD, READY, WINGS, action, gait, mix, type Pose } from './moves';
 
 export type Cam = 'tv' | 'close' | 'behind' | 'top';
 export interface Look { home: Club; away: Club; kit: [string, string]; night: boolean; comp: string; side: 0 | 1; names: boolean }
@@ -21,7 +22,9 @@ function canvasTex(w: number, h: number, paint: (c: CanvasRenderingContext2D) =>
 // ---------- footballers. One set of instanced body parts is shared by everyone; each player has an invisible skeleton that positions them.
 const PARTS = ['torso', 'hips', 'neck', 'head', 'hair', 'sleeve', 'fore', 'hand', 'thigh', 'knee', 'shin', 'boot'] as const;
 type Part = (typeof PARTS)[number];
-const PAIRS = new Set<Part>(['sleeve', 'fore', 'hand', 'thigh', 'knee', 'shin', 'boot']), MAX = 24;
+const PAIRS = new Set<Part>(['sleeve', 'fore', 'hand', 'thigh', 'knee', 'shin', 'boot']), CREW = 26, MAX = CREW + KIDS.length, RAD = Math.PI / 180;
+/** Steps the picture runs behind the engine, so players can wind up for things that are about to happen. */
+const LAG = 8;
 function partGeometry(): Record<Part, T.BufferGeometry> {
   const limb = (top: number, bottom: number, len: number) => new T.CylinderGeometry(top, bottom, len, 9, 1).translate(0, -len / 2, 0);
   const torso = new T.LatheGeometry([[.001, -.03], [.172, -.03], [.165, .1], [.195, .28], [.222, .42], [.212, .49], [.16, .54], [.06, .57], [.001, .57]].map(([x, y]) => new T.Vector2(x, y)), 14); torso.scale(1, 1, .62);
@@ -34,20 +37,24 @@ function partGeometry(): Record<Part, T.BufferGeometry> {
 class Rig {
   root = new T.Object3D(); body = new T.Object3D(); chest = new T.Object3D(); j: Record<Part, T.Object3D[]>;
   arm: T.Object3D[] = []; elbow: T.Object3D[] = []; leg: T.Object3D[] = []; knee: T.Object3D[] = [];
-  who: MP | null = null; x = 0; z = 0; ox = 0; oz = 0; face = 0; stride = 0; speed = 0; kickT = 9; header = false; slideT = 9; cool = 0; dive = 0; diveDir = 1; seen = false;
+  head!: T.Object3D; who: MP | null = null; leaving = false; x = 0; z = 0; ox = 0; oz = 0; face = 0; ph = 0; vx = 0; vz = 0; ax = 0; az = 0; seen = false; held = 0;
   number: T.Mesh<T.PlaneGeometry, T.MeshLambertMaterial>; tag: T.Sprite;
   constructor(public i: number, plane: T.PlaneGeometry) {
     const o = (p: T.Object3D, x = 0, y = 0, z = 0) => { const n = new T.Object3D(); n.position.set(x, y, z); p.add(n); return n; };
     this.root.scale.setScalar(SIZE); this.root.add(this.body); const hip = o(this.body, 0, .95); this.chest = o(hip, 0, .04);
     const arms = [-1, 1].map(s => { const a = o(this.chest, s * .235, .49), e = o(a, 0, -.29); this.arm.push(a); this.elbow.push(e); return { a, e, h: o(e, 0, -.28) }; });
     const legs = [-1, 1].map(s => { const l = o(hip, s * .095, -.06), k = o(l, 0, -.43); this.leg.push(l); this.knee.push(k); return { l, k, b: o(k, 0, -.42) }; });
-    this.j = { torso: [this.chest], hips: [hip], neck: [o(this.chest, 0, .57)], head: [o(this.chest, 0, .72, .015)], hair: [o(this.chest, 0, .735, .005)], sleeve: arms.map(a => a.a), fore: arms.map(a => a.e), hand: arms.map(a => a.h), thigh: legs.map(l => l.l), knee: legs.map(l => l.l), shin: legs.map(l => l.k), boot: legs.map(l => l.b) };
+    this.j = { torso: [this.chest], hips: [hip], neck: [o(this.chest, 0, .57)], head: [o(this.chest, 0, .72, .015)], hair: [o(this.chest, 0, .735, .005)], sleeve: arms.map(a => a.a), fore: arms.map(a => a.e), hand: arms.map(a => a.h), thigh: legs.map(l => l.l), knee: legs.map(l => l.l), shin: legs.map(l => l.k), boot: legs.map(l => l.b) }; this.head = this.j.head[0];
     this.number = new T.Mesh(plane, new T.MeshLambertMaterial({ transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 })); this.number.matrixAutoUpdate = false;
     this.tag = new T.Sprite(new T.SpriteMaterial({ transparent: true, depthTest: false, sizeAttenuation: false })); this.tag.renderOrder = 5;
   }
 }
 
+/** What the engine looked like after one step. */
+interface Snap { c: number; ps: Map<MP, [number, number, number, number]>; b: [number, number, number]; owner: MP | null; hands: MP | null; spare: { x: number; y: number; z: number } | null; type: string; taker: MP | null; flash: number; dir: number }
+
 export class Pitch3D {
+  private tape: Snap[] = []; private now = 0; private started = false; private balls: T.InstancedMesh; private nets: { g: T.BufferGeometry; base: Float32Array; n: [number, number]; end: number; moving: boolean }[] = []; private kidHold: number[] = KIDS.map(() => 1); private hb = 0; private hv = new T.Vector3();
   private r: T.WebGLRenderer; private scene = new T.Scene(); private cam = new T.PerspectiveCamera(30, 1.6, .5, 420);
   private rigs: Rig[] = []; private mesh = {} as Record<Part, T.InstancedMesh>; private byMP = new Map<MP, Rig>();
   private ball: T.Mesh; private ring: T.Mesh; private sun: T.DirectionalLight; private stands: { g: T.Object3D; hide: (p: T.Vector3) => boolean }[] = []; private crowd: T.InstancedMesh[] = [];
@@ -69,7 +76,8 @@ export class Pitch3D {
     for (const p of PARTS) { const m = new T.InstancedMesh(geo[p], mat, MAX * (PAIRS.has(p) ? 2 : 1)); m.castShadow = true; m.frustumCulled = false; m.instanceMatrix.setUsage(T.DynamicDrawUsage); for (let i = 0; i < m.count; i++) m.setColorAt(i, this.col.set('#fff')); this.mesh[p] = m; this.scene.add(m); }
     for (let i = 0; i < MAX; i++) { const g = new Rig(i, this.plane); this.rigs.push(g); this.scene.add(g.number, g.tag); }
     this.ball = new T.Mesh(new T.SphereGeometry(.2, 18, 14), new T.MeshLambertMaterial({ map: canvasTex(256, 128, c => { c.fillStyle = '#fff'; c.fillRect(0, 0, 256, 128); c.fillStyle = '#1b1f27'; for (let y = 0; y < 3; y++) for (let x = 0; x < 5; x++) { c.beginPath(); for (let k = 0; k < 5; k++) c.lineTo(x * 51 + (y % 2) * 25 + 14 + 12 * Math.sin(k * 1.257), 22 + y * 42 - 12 * Math.cos(k * 1.257)); c.fill(); } }) }));
-    this.ball.castShadow = true; this.scene.add(this.ball);
+    this.ball.castShadow = true; this.scene.add(this.ball); this.balls = new T.InstancedMesh(this.ball.geometry, this.ball.material as T.Material, KIDS.length + 1); this.balls.frustumCulled = false; this.scene.add(this.balls);
+    KIDS.forEach((_, i) => { const g = this.rigs[CREW + i]; g.face = Math.atan2(HX - KIDS[i][0], HZ - KIDS[i][1]); this.paint(g, { torso: '#ff7a1a', hips: '#23282d', neck: SKIN[i % 6], head: SKIN[i % 6], hair: HAIR[i % 5], sleeve: '#ff7a1a', fore: SKIN[i % 6], hand: SKIN[i % 6], thigh: '#23282d', knee: SKIN[i % 6], shin: '#e8e8e8', boot: '#151515' }); });
     this.ring = new T.Mesh(new T.RingGeometry(.62, .8, 28).rotateX(-Math.PI / 2), new T.MeshBasicMaterial({ color: '#ffe14a', transparent: true, opacity: .85, depthWrite: false })); this.ring.position.y = .03; this.scene.add(this.ring);
     cv.onwheel = e => { e.preventDefault(); this.zoom = clamp(this.zoom * (e.deltaY > 0 ? 1.08 : .93), .55, 1.5); };
   }
@@ -96,12 +104,25 @@ export class Pitch3D {
   }
   private goals() {
     const white = new T.MeshLambertMaterial({ color: '#ffffff' }), net = canvasTex(64, 64, c => { c.strokeStyle = 'rgba(255,255,255,.95)'; c.lineWidth = 5; c.strokeRect(0, 0, 64, 64); }); net.wrapS = net.wrapT = T.RepeatWrapping;
-    const panel = (w: number, h: number) => { const t = net.clone(); t.needsUpdate = true; t.repeat.set(w * 3.5, h * 3.5); return new T.Mesh(new T.PlaneGeometry(w, h), new T.MeshBasicMaterial({ map: t, transparent: true, opacity: .5, side: T.DoubleSide, depthWrite: false })); };
+    const W = 7.32, H = 2.44, D = 2, sheet = (o: number[], u: number[], v: number[], nu: number, nv: number, n: [number, number], end: number) => {
+      const pos: number[] = [], uv: number[] = [], ix: number[] = [], len = (a: number[]) => Math.hypot(a[0], a[1], a[2]) * 3.5;
+      for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) { for (let k = 0; k < 3; k++) pos.push(o[k] + u[k] * i / nu + v[k] * j / nv); uv.push(i / nu * len(u), j / nv * len(v)); if (i < nu && j < nv) { const q = j * (nu + 1) + i; ix.push(q, q + 1, q + nu + 1, q + 1, q + nu + 2, q + nu + 1); } }
+      const g = new T.BufferGeometry(); g.setAttribute('position', new T.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new T.Float32BufferAttribute(uv, 2)); g.setIndex(ix);
+      const m = new T.Mesh(g, new T.MeshBasicMaterial({ map: net, transparent: true, opacity: .55, side: T.DoubleSide, depthWrite: false })); m.frustumCulled = false; this.scene.add(m); if (n[0] || n[1]) this.nets.push({ g, base: new Float32Array(pos), n, end, moving: false });
+    };
     for (const s of [-1, 1]) {
-      const g = new T.Group(), bar = (len: number, r = .07) => new T.Mesh(new T.CylinderGeometry(r, r, len, 8), white), W = 7.32, H = 2.44, D = 2;
-      for (const z of [-W / 2, W / 2]) { const p = bar(H); p.position.set(0, H / 2, z); p.castShadow = true; const b = bar(H, .035); b.position.set(D, H / 2, z); const side = panel(D, H); side.position.set(D / 2, H / 2, z); g.add(p, b, side); }
-      const top = bar(W + .14); top.rotation.x = Math.PI / 2; top.position.y = H; const back = panel(W, H); back.rotation.y = Math.PI / 2; back.position.set(D, H / 2, 0); const roof = panel(D, W); roof.rotation.x = Math.PI / 2; roof.position.set(D / 2, H, 0);
-      g.add(top, back, roof); g.scale.x = s; g.position.x = s * (HX + .05); this.scene.add(g);
+      const x = s * (HX + .05), bar = (len: number, r = .07) => { const b = new T.Mesh(new T.CylinderGeometry(r, r, len, 8), white); b.castShadow = true; this.scene.add(b); return b; };
+      for (const z of [-W / 2, W / 2]) { bar(H).position.set(x, H / 2, z); bar(H, .035).position.set(x + s * D, H / 2, z); sheet([x, 0, z], [s * D, 0, 0], [0, H, 0], 5, 6, [0, Math.sign(z)], s); }
+      const top = bar(W + .14); top.rotation.x = Math.PI / 2; top.position.set(x, H, 0); sheet([x + s * D, 0, -W / 2], [0, 0, W], [0, H, 0], 18, 7, [s, 0], s); sheet([x, H, -W / 2], [0, 0, W], [s * D, 0, 0], 8, 2, [0, 0], s);
+    }
+  }
+  /** Bulge the net where the ball hit it, then let it settle. */
+  private ripple(m: Match) {
+    const h = m.net, t = h ? (this.now - h.at) * DT : 9, on = !!h && t >= 0 && t < 1.6;
+    for (const q of this.nets) {
+      const here = on && Math.sign(h!.x - HX) === q.end; if (!here && !q.moving) continue; const p = q.g.attributes.position as T.BufferAttribute, a = p.array as Float32Array; q.moving = here;
+      for (let i = 0; i < a.length; i += 3) { let k = 0; if (here) { const dx = q.base[i] - (h!.x - HX), dy = q.base[i + 1] - h!.z, dz = q.base[i + 2] - (h!.y - HZ), d2 = dx * dx + dy * dy + dz * dz, edge = Math.min(1, q.base[i + 1] * 2); k = (.25 + .65 * h!.pw) * Math.exp(-d2 / 1.7) * Math.exp(-t * 2.6) * Math.cos(t * 9) * Math.min(1, t / .06) * edge; } a[i] = q.base[i] + q.n[0] * k; a[i + 2] = q.base[i + 2] + q.n[1] * k; }
+      p.needsUpdate = true;
     }
   }
   /** Stand size follows the home club's ground, so a village side doesn't play in a cathedral. */
@@ -132,11 +153,12 @@ export class Pitch3D {
     const mast = new T.MeshLambertMaterial({ color: '#7d8890' }), lamp = new T.MeshBasicMaterial({ color: this.o.night ? '#ffffff' : '#dfe6ea', fog: false });
     for (const x of [-1, 1]) for (const z of [-1, 1]) { const p = new T.Mesh(new T.CylinderGeometry(.35, .6, 36, 7), mast), l = new T.Mesh(new T.BoxGeometry(8, 4.5, .6), lamp); p.position.set(x * (HX + 14), 18, z * (HZ + 14)); l.position.set(x * (HX + 14), 37, z * (HZ + 14)); l.lookAt(0, 0, 0); this.scene.add(p, l); }
   }
+  private nearBoard: T.Object3D | null = null;
   private boards() {
     const { home, away, comp } = this.o, words: [string, string, string][] = [[home.name, home.c1, ink(home.c1)], [comp, '#10171c', '#ffd23f'], [home.stadium, '#f2f4f5', '#10171c'], ['Touchline Manager', '#ffd23f', '#10171c'], [away.name, away.c1, ink(away.c1)], [comp, '#10171c', '#ffffff']];
     const strip = canvasTex(4096, 64, c => words.forEach(([t, bg, fg], i) => { const w = 4096 / words.length; c.fillStyle = bg; c.fillRect(i * w, 0, w + 1, 64); c.fillStyle = fg; c.font = '700 46px "Barlow Condensed", sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(t.toUpperCase(), (i + .5) * w, 35, w - 30); }));
     const dark = new T.MeshLambertMaterial({ color: '#2a3238' });
-    const add = (len: number, x: number, z: number, ry: number) => { const t = strip.clone(); t.needsUpdate = true; t.wrapS = T.RepeatWrapping; t.repeat.x = len / 105; const b = new T.Mesh(new T.BoxGeometry(len, 1.05, .15), [dark, dark, dark, dark, new T.MeshBasicMaterial({ map: t, color: this.o.night ? '#ffffff' : '#e8e8e8' }), dark]); b.position.set(x, .52, z); b.rotation.y = ry; this.scene.add(b); };
+    const add = (len: number, x: number, z: number, ry: number) => { const t = strip.clone(); t.needsUpdate = true; t.wrapS = T.RepeatWrapping; t.repeat.x = len / 105; const b = new T.Mesh(new T.BoxGeometry(len, 1.05, .15), [dark, dark, dark, dark, new T.MeshBasicMaterial({ map: t, color: this.o.night ? '#ffffff' : '#e8e8e8' }), dark]); b.position.set(x, .52, z); b.rotation.y = ry; this.scene.add(b); if (z > HZ) this.nearBoard = b; };
     add(105, 0, -HZ - 4.4, 0); add(105, 0, HZ + 4.4, Math.PI); for (const s of [-1, 1]) for (const z of [-1, 1]) add(26, s * (HX + 4.6), z * 19.5, -s * Math.PI / 2);
   }
 
@@ -145,76 +167,121 @@ export class Pitch3D {
     const k = n + col; let t = this.numbers.get(k);
     if (!t) this.numbers.set(k, t = canvasTex(128, 128, c => { c.fillStyle = col; c.font = '700 122px "Barlow Condensed", sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(String(n), 64, 70); })); return t;
   }
+  private paint(g: Rig, col: Record<Part, string>) {
+    for (const p of PARTS) { const m = this.mesh[p]; if (PAIRS.has(p)) { m.setColorAt(g.i * 2, this.col.set(col[p])); m.setColorAt(g.i * 2 + 1, this.col); } else m.setColorAt(g.i, this.col.set(col[p])); m.instanceColor!.needsUpdate = true; }
+  }
   private dress(g: Rig, q: MP) {
     const gk = q.slot === 0, shirt = gk ? GK[q.team] : this.o.kit[q.team], club = q.team ? this.o.away : this.o.home, shorts = gk ? '#20262b' : club.c1 !== shirt ? club.c1 : club.c2, skin = SKIN[Math.floor(hash(q.p.id) * SKIN.length)], hair = HAIR[Math.floor(hash(q.p.id * 3 + 1) * HAIR.length)];
     const boot = ['#f5f5f5', '#ff5a36', '#151515', '#38d6e0'][q.p.id % 4], col: Record<Part, string> = { torso: shirt, hips: shorts, neck: skin, head: skin, hair, sleeve: shirt, fore: gk ? shirt : skin, hand: gk ? '#f1f1f1' : skin, thigh: shorts, knee: skin, shin: shirt, boot };
-    for (const p of PARTS) { const m = this.mesh[p]; if (PAIRS.has(p)) { m.setColorAt(g.i * 2, this.col.set(col[p])); m.setColorAt(g.i * 2 + 1, this.col); } else m.setColorAt(g.i, this.col.set(col[p])); m.instanceColor!.needsUpdate = true; }
+    this.paint(g, col);
     g.number.material.map = this.numberTex(q.slot + 1, ink(shirt)); g.number.material.needsUpdate = true;
     const name = q.p.name.split(' ').slice(1).join(' '), sm = g.tag.material; sm.map?.dispose();
     sm.map = canvasTex(SHIRT, 48, c => { c.font = '600 32px "Barlow Condensed", sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.lineWidth = 6; c.lineJoin = 'round'; c.strokeStyle = 'rgba(8,14,10,.75)'; c.strokeText(name, 128, 25); c.fillStyle = q.team === this.o.side ? '#fff' : '#d3dcd6'; c.fillText(name, 128, 25); }); sm.needsUpdate = true;
   }
-  private pose(g: Rig, q: MP, m: Match, k: number, dt: number) {
-    const lx = q.px + (q.x - q.px) * k - HX, lz = q.py + (q.y - q.py) * k - HZ, dx = lx + g.ox - g.x, dz = lz + g.oz - g.z, jump = Math.hypot(dx, dz);
-    // the engine sometimes moves a player in one step (a keeper reaching a save); glide there instead
-    if (!g.seen || jump > 7) { g.ox = g.oz = 0; } else if (jump > 11 * dt + .45) { g.ox -= dx; g.oz -= dz; }
-    const ease = Math.exp(-dt * 9); g.ox *= ease; g.oz *= ease;
-    const nx = lx + g.ox, nz = lz + g.oz, moved = g.seen && jump < 7 ? Math.hypot(nx - g.x, nz - g.z) : 0; g.x = nx; g.z = nz;
-    const v = dt > 0 ? Math.min(9.5, moved / dt) : g.speed; g.speed += (v - g.speed) * (1 - Math.exp(-dt * 10));
-    const b = m.ball, tx = b.x - HX - nx, tz = b.y - HZ - nz, vs = Math.hypot(q.vx, q.vy), want = vs > 1.1 && q.slot !== 0 || vs > 3 ? Math.atan2(q.vx, q.vy) : Math.atan2(tx, tz);
-    let turn = want - g.face; turn = Math.atan2(Math.sin(turn), Math.cos(turn)); g.face = g.seen ? g.face + turn * (1 - Math.exp(-dt * 9)) : want; g.seen = true;
-    // spot kicks and tackles from the engine's own cooldowns
-    if (q.cool > g.cool + .05) { if (q.cool > .8) g.slideT = 0; else if (q.cool > .38 && q.cool < .5) { g.kickT = 0; g.header = b.z > 1.2; } } g.cool = q.cool;
-    if (q.dive > g.dive + .05) g.diveDir = -Math.sin(g.face) * Math.sign(q.y - q.py || b.y - q.y || 1) >= 0 ? 1 : -1; g.dive = q.dive;
-    g.kickT += dt; g.slideT += dt; g.stride += g.speed * dt * (2 * Math.PI / (1.9 + g.speed * .33));
-    const s = Math.sin(g.stride), c = Math.cos(g.stride), run = Math.min(1, g.speed / 7), idle = Math.sin(this.t * 1.7 + q.p.id) * .03, A = Math.min(1, g.speed / 1.2) * (.3 + run * .65);
-    g.root.position.set(nx, 0, nz); g.root.rotation.y = g.face; g.body.position.set(0, Math.abs(c) * .05 * run, 0); g.body.rotation.set(0, 0, 0); g.chest.rotation.set(.06 + run * .2, s * .12 * A, 0);
-    [0, 1].forEach(i => { const w = i ? s : -s, cw = i ? c : -c; g.leg[i].rotation.set(-w * A - run * .12, 0, 0); g.knee[i].rotation.x = A * (.35 + .95 * Math.max(0, -cw) + run * .2) * 1.05 + .05; g.arm[i].rotation.set(w * A * .95 + idle, 0, (i ? 1 : -1) * (.12 + run * .1)); g.elbow[i].rotation.x = -(.25 + run * 1.15); });
-    const last = m.lastGoal, party = this.cheer > 0 && last === q.team && q.slot !== 0;
-    if (g.kickT < .45) { const e = g.kickT / .45, sw = Math.sin(Math.min(1, e * 1.25 + .15) * Math.PI); if (g.header) { g.body.position.y = Math.sin(e * Math.PI) * .45; g.chest.rotation.x = -.25 + sw * .6; } else { g.leg[1].rotation.x = -1.25 * sw + .1; g.knee[1].rotation.x = .15 + (1 - sw) * .5; g.arm[0].rotation.x = -.9 * sw; g.arm[0].rotation.z = -.5 * sw; g.chest.rotation.x = -.08; } }
-    if (g.slideT < .75) { const e = Math.sin(Math.min(1, g.slideT / .75) * Math.PI) ** .6; g.body.position.y = -.62 * e; g.body.rotation.x = -.95 * e; g.leg[1].rotation.x = -.55 * e; g.knee[1].rotation.x = .1; g.leg[0].rotation.x = -.2 * e; g.knee[0].rotation.x = 1.3 * e; }
-    if (q.dive > 0) { const e = clamp((.7 - q.dive) / .22, 0, 1) * clamp(q.dive / .15, 0, 1); g.body.rotation.z = -g.diveDir * 1.35 * e; g.body.position.y = .28 * e; g.arm.forEach((a, i) => a.rotation.set(-2.9 * e, 0, (i ? 1 : -1) * .15)); g.elbow.forEach(x => (x.rotation.x = -.1)); }
-    else if (party) g.arm.forEach((a, i) => { a.rotation.set(-2.6 + Math.sin(this.t * 9 + q.p.id) * .25, 0, (i ? 1 : -1) * .35); g.elbow[i].rotation.x = -.2; });
-    else if (q.slot === 0 && g.speed < 2 && Math.abs(tx) < 24) { g.chest.rotation.x = .3; g.leg.forEach((l, i) => (l.rotation.x = -.35, g.knee[i].rotation.x = .6)); g.body.position.y = -.07; g.arm.forEach((a, i) => a.rotation.set(-.5, 0, (i ? 1 : -1) * .55)); }
-    const rs = m.restart; if (rs?.type === 'throw' && rs.taker === q && Math.hypot(tx, tz) < 1.6) g.arm.forEach((a, i) => { a.rotation.set(-2.8, 0, (i ? 1 : -1) * -.12); g.elbow[i].rotation.x = -.5; });
+  /** Put a skeleton into a pose. */
+  private apply(g: Rig, p: Pose, leanF = 0, leanS = 0, look = 0, grow = 1) {
+    const th = [p.tA, p.tB], kn = [p.kA, p.kB], out = [p.sA, p.sB], reach = [0, 1].map(i => .43 * Math.cos(th[i] * RAD) + .42 * Math.cos((th[i] - kn[i]) * RAD)), low = Math.max(reach[0], reach[1]);
+    g.root.scale.setScalar(SIZE * grow * (this.mode === 'top' ? 1.9 : 1)); g.root.position.set(g.x + Math.sin(g.face) * p.fz * SIZE, 0, g.z + Math.cos(g.face) * p.fz * SIZE); g.root.rotation.y = g.face;
+    g.body.position.y = p.y + (low - .85) * p.gr; g.body.rotation.set((p.rx + leanF) * RAD, 0, (p.rz + leanS) * RAD); g.chest.rotation.set(p.cx * RAD, p.cy * RAD, 0); g.head.rotation.set(-p.cx * .6 * RAD, clamp(look, -1.1, 1.1), 0);
+    [0, 1].forEach(i => {
+      const o = i ? 1 : -1, plant = clamp(1 - (low - reach[i]) * 6, 0, 1) * p.gr; g.leg[i].rotation.set(-th[i] * RAD, 0, o * out[i] * RAD); g.knee[i].rotation.x = Math.max(0, kn[i]) * RAD; g.j.boot[i].rotation.x = plant * (th[i] - kn[i]) * RAD + (1 - plant) * .55;
+      g.arm[i].rotation.set(-(i ? p.aB : p.aA) * RAD, 0, o * (i ? p.oB : p.oA) * RAD); g.elbow[i].rotation.x = -(i ? p.eB : p.eA) * RAD;
+    });
   }
-  private place(g: Rig, on: boolean) {
-    g.number.visible = on; g.tag.visible = on && this.o.names && this.mode !== 'close';
-    if (!on) g.root.scale.setScalar(0); else g.root.scale.setScalar(this.mode === 'top' ? SIZE * 1.9 : SIZE);
+  private pose(g: Rig, q: MP, A: Snap, B: Snap, u: number, dt: number, scorer: MP | null, happy: number) {
+    const a = A.ps.get(q)!, b = B.ps.get(q) ?? a, ex = a[0] + (b[0] - a[0]) * u - HX, ez = a[1] + (b[1] - a[1]) * u - HZ;
+    if (!g.seen && this.started) { g.ox = -ex; g.oz = HZ + 2.5 - ez; } // a substitute runs on from the touchline
+    const far = Math.hypot(g.ox, g.oz), step = Math.min(far, 7.5 * dt), qx = far ? g.ox / far * step : 0, qz = far ? g.oz / far * step : 0; g.ox -= qx; g.oz -= qz;
+    const nx = ex + g.ox, nz = ez + g.oz; let vx = a[2] + (b[2] - a[2]) * u, vz = a[3] + (b[3] - a[3]) * u; if (dt > 0 && step > 0) { vx -= qx / dt; vz -= qz / dt; }
+    const ez2 = g.seen ? 1 - Math.exp(-dt * 12) : 1, dvx = vx - g.vx, dvz = vz - g.vz; g.vx += dvx * ez2; g.vz += dvz * ez2; g.x = nx; g.z = nz;
+    const v = Math.hypot(g.vx, g.vz), tx = B.b[0] - HX - nx, tz = B.b[1] - HZ - nz, dBall = Math.hypot(tx, tz), ballA = Math.atan2(tx, tz), wrap = (r: number) => Math.atan2(Math.sin(r), Math.cos(r));
+    const act = action(q.acts, this.now, DT, x => -Math.sin(g.face) * x.side || 1, q.p.id % 5 === 0), k = act?.a.k, grounded = k === 'dive' || k === 'slide' || k === 'fall';
+    // look where you run; at lower speeds square up to the ball and shuffle
+    let want = dBall < .4 ? g.face : ballA; if (v > 1) { const run = Math.atan2(g.vx, g.vz), off = Math.abs(wrap(run - ballA)); if (v > 3.7 || dBall > 32 || B.owner === q || (off < .6 && v > 2)) want = run; }
+    if (act && act.a.dir !== undefined && (k === 'kick' || k === 'throwin' || k === 'roll' || k === 'fall')) want = act.a.dir;
+    const turn = wrap(want - g.face), rate = k === 'dive' || k === 'slide' ? 0 : k === 'fall' ? .5 : 5 + v * .5; g.face = g.seen ? wrap(g.face + clamp(turn * (1 - Math.exp(-dt * 11)), -rate * dt * 1.6, rate * dt * 1.6)) : want; g.seen = true;
+    const sf = Math.sin(g.face), cf = Math.cos(g.face), fwd = v > .05 ? (g.vx * sf + g.vz * cf) / v : 1, side = v > .05 ? (g.vx * cf - g.vz * sf) / v : 0;
+    if (v > .15) g.ph += v * dt / (1.35 + .44 * v) * (Math.abs(side) > .7 ? 1.35 : 1);
+    // lean into speeding up, braking and turning
+    const s = 1 - Math.exp(-dt * 7); if (dt > 0) { g.ax += (clamp(dvx * 12, -9, 9) - g.ax) * s; g.az += (clamp(dvz * 12, -9, 9) - g.az) * s; } const leanF = clamp((g.ax * sf + g.az * cf) * 1.5, -11, 13), leanS = clamp(-(g.ax * cf - g.az * sf) * 1.7, -14, 14);
+    const p = gait(g.ph, v, fwd, side, this.t, q.p.id), keeper = q.slot === 0;
+    if (keeper && dBall < 42 && v < 3.4 && B.type !== 'kickoff') { const c = clamp((42 - dBall) / 16, 0, 1) * (1 - v / 5), hop = dBall < 26 ? Math.abs(Math.sin(this.t * 5.2)) * 5 : 0, base = { ...READY, tA: READY.tA + (p.tA - 2) * .8 + hop, kA: READY.kA + (p.kA - 5) * .7 + hop * 2, tB: READY.tB + (p.tB - 2) * .8 + hop, kB: READY.kB + (p.kB - 5) * .7 + hop * 2, sA: p.sA + 7, sB: p.sB + 7 }; mix(p, base, c); }
+    if (happy > 0 && !keeper) mix(p, { ...p, ...(q === scorer ? WINGS : ARMS_UP), ...(q === scorer ? {} : { aA: 150 + Math.sin(this.t * 8 + q.p.id) * 16, aB: 150 + Math.sin(this.t * 8 + q.p.id + 1) * 16 }) }, happy);
+    if (happy < 0) mix(p, { ...p, cx: p.cx + 18, aA: 8, aB: 8 }, -happy);
+    if (act) mix(p, act.p, act.w);
+    const holding = B.hands === q; g.held += ((holding ? 1 : 0) - g.held) * (dt > 0 ? 1 - Math.exp(-dt * 12) : 1);
+    if (g.held > .02 && k !== 'throwin' && k !== 'roll') { const h = B.type === 'throw' ? OVERHEAD : HOLD, busy = (k === 'dive' || k === 'catch' || k === 'pick') && act!.w > .5 ? .35 : 1; mix(p, { ...p, ...h }, g.held * busy); }
+    const calm = act ? 1 - act.w : 1; this.apply(g, p, leanF * calm, leanS * calm, grounded ? 0 : wrap(ballA - g.face) * .75);
+  }
+  private place(g: Rig, on: boolean, kid = false) {
+    g.number.visible = on && !kid; g.tag.visible = on && !kid && !g.leaving && this.o.names && this.mode !== 'close'; if (!on) g.root.scale.setScalar(0);
     g.root.updateMatrixWorld(true);
     for (const p of PARTS) g.j[p].forEach((o, i) => this.mesh[p].setMatrixAt(PAIRS.has(p) ? g.i * 2 + i : g.i, o.matrixWorld));
     if (on) { g.number.matrix.copy(g.chest.matrixWorld).multiply(BACK); if (this.mode === 'top') g.tag.position.set(g.x, .5, g.z + 2.6); else g.tag.position.set(g.x, 2.8, g.z); const s = this.mode === 'top' ? .1 : .085; g.tag.scale.set(s, s * 48 / SHIRT, 1); }
   }
 
   // ---------- every frame
-  /** k is how far we are between two engine steps, dt the match time since the last frame, real the wall-clock time. */
-  draw(m: Match, k: number, dt: number, real: number, names: boolean) {
-    this.o.names = names; this.t += real; const live = new Set(m.all());
-    for (const [q, g] of this.byMP) if (!live.has(q)) { this.byMP.delete(q); g.who = null; this.place(g, false); }
-    if (m.goalFlash > 0 && m.lastGoal !== null) this.cheer = 1; else this.cheer = Math.max(0, this.cheer - dt * .5);
-    for (const q of live) {
-      let g = this.byMP.get(q); if (!g) { g = this.rigs.find(r => !r.who); if (!g) continue; g.who = q; g.seen = false; g.cool = q.cool; g.dive = 0; g.kickT = g.slideT = 9; this.byMP.set(q, g); this.dress(g, q); }
-      this.pose(g, q, m, k, dt); this.place(g, true);
-    }
-    if (this.fresh) for (const g of this.rigs) if (!g.who) this.place(g, false);
-    for (const p of PARTS) this.mesh[p].instanceMatrix.needsUpdate = true;
-    const b = m.ball, L = (p: number, q: number) => p + (q - p) * k; let bx = L(b.px, b.x) - HX, bz = L(b.py, b.y) - HZ, by = L(b.pz, b.z) + .2;
-    const carrier = m.owner && this.byMP.get(m.owner); if (carrier) { bx += carrier.ox; bz += carrier.oz; }
-    if (m.restart?.type === 'throw') { const g = this.byMP.get(m.restart.taker); if (g && Math.hypot(g.x - bx, g.z - bz) < 1.6) by = 2.65; }
-    this.ball.position.set(bx, by, bz); this.spin.copy(this.ball.position).sub(this.lastBall); const d = this.spin.length(); if (d > .001 && d < 4) this.ball.rotateOnWorldAxis(new T.Vector3(this.spin.z, 0, -this.spin.x).normalize(), d / .2 * .6); this.lastBall.copy(this.ball.position);
-    this.ring.visible = !!carrier; if (carrier) { this.ring.position.set(carrier.x, .03, carrier.z); this.ring.scale.setScalar(this.mode === 'top' ? 2.2 : 1); } this.ball.scale.setScalar(this.mode === 'top' ? 2.4 : 1);
-    this.crowd.forEach((c, i) => (c.position.y = this.cheer > 0 ? Math.abs(Math.sin(this.t * 7 + i * 1.6)) * .42 * this.cheer : Math.abs(Math.sin(this.t * 1.6 + i)) * .035));
-    this.camera(m, bx, by, bz, real); this.sun.target.position.set(clamp(bx, -28, 28), 0, 0); this.sun.position.set(this.sun.target.position.x - 28, 62, 34);
-    this.r.render(this.scene, this.cam); this.watchSpeed(real); this.fresh = false;
+  /** Call after every engine step. */
+  record(m: Match) {
+    if (m.linedUp) { this.tape.length = 0; this.started = false; }
+    const r = m.restart, b = m.ball; if (this.tape.length && this.tape[this.tape.length - 1].c === m.clock) this.tape.pop();
+    this.tape.push({ c: m.clock, ps: new Map(m.all().map(q => [q, [q.x, q.y, q.vx, q.vy]])), b: [b.x, b.y, b.z], owner: m.owner, hands: m.hands, spare: m.spare && { ...m.spare }, type: r?.type ?? '', taker: r?.taker ?? null, flash: m.goalFlash, dir: m.dir(this.o.side) });
+    if (this.tape.length > LAG + 4) this.tape.shift();
   }
-  private camera(m: Match, bx: number, by: number, bz: number, real: number) {
+  /** Start afresh, for example after skipping ahead. */
+  reset() { this.tape.length = 0; this.started = false; }
+  /** k is how far we are between two engine steps, real the wall-clock time since the last frame. Returns the goal banner's strength. */
+  draw(m: Match, k: number, real: number, names: boolean) {
+    if (!this.tape.length || m.linedUp) this.record(m);
+    this.o.names = names; this.t += real; const T0 = this.tape, want = Math.max(T0[0].c, Math.min(T0[T0.length - 1].c, m.clock - 1 + k - LAG)), i = Math.max(0, Math.min(T0.length - 2, Math.floor(want) - T0[0].c)), A = T0[i], B = T0[i + 1] ?? A, u = clamp(want - A.c, 0, 1);
+    const dt = this.started ? clamp((want - this.now) * DT, 0, .5) : 0; this.now = want;
+    if (!this.started) for (const g of this.rigs) { g.seen = false; g.ox = g.oz = g.vx = g.vz = 0; }
+    for (const [q, g] of this.byMP) if (!A.ps.has(q)) { this.byMP.delete(q); if (this.started) g.leaving = true; else { g.who = null; this.place(g, false); } }
+    const flash = A.flash; this.cheer = flash > 0 ? 1 : Math.max(0, this.cheer - dt * .5); const scorer = m.scorer, elated = clamp(this.cheer * 1.6 - .2, 0, 1);
+    for (const q of A.ps.keys()) {
+      let g = this.byMP.get(q); if (!g) { g = this.rigs.slice(0, CREW).find(r => !r.who); if (!g) continue; g.who = q; g.seen = g.leaving = false; g.ox = g.oz = 0; g.held = 0; this.byMP.set(q, g); this.dress(g, q); }
+      this.pose(g, q, A, B, u, dt, scorer, A.type === 'kickoff' && scorer ? (q.team === m.lastGoal ? elated : -elated) : 0); this.place(g, true);
+    }
+    for (const g of this.rigs.slice(0, CREW)) if (g.leaving) { // substituted or sent off: walk to the touchline
+      const v = 3.2; g.z += v * dt; g.face += clamp(Math.atan2(Math.sin(-g.face), Math.cos(-g.face)), -4 * dt, 4 * dt); g.ph += v * dt / 2.7; this.apply(g, gait(g.ph, v, 1, 0, this.t, 1)); if (g.z > HZ + 3) { g.leaving = false; g.who = null; this.place(g, false); } else this.place(g, true);
+    } else if (this.fresh && !g.who) this.place(g, false);
+    this.kids(m, A, dt);
+    for (const p of PARTS) this.mesh[p].instanceMatrix.needsUpdate = true;
+    // the ball: in someone's hands, at their feet, or wherever the engine has it
+    const jump = Math.hypot(B.b[0] - A.b[0], B.b[1] - A.b[1]) > 3.2, w = jump ? (u > .5 ? 1 : 0) : u, mid = (q: number) => A.b[q] + (B.b[q] - A.b[q]) * w; let bx = mid(0) - HX, bz = mid(1) - HZ, by = mid(2) + .2;
+    const carrier = A.owner && this.byMP.get(A.owner), holder = B.hands && this.byMP.get(B.hands);
+    if (carrier && !B.hands) { const v = Math.hypot(carrier.vx, carrier.vz), push = Math.abs(Math.sin(carrier.ph * Math.PI * 2)) * .32 * clamp(v / 5, 0, 1); bx += carrier.ox + Math.sin(carrier.face) * push; bz += carrier.oz + Math.cos(carrier.face) * push; }
+    if (holder) { const e = holder.j.hand[0].matrixWorld.elements, f = holder.j.hand[1].matrixWorld.elements; this.hv.set((e[12] + f[12]) / 2, (e[13] + f[13]) / 2, (e[14] + f[14]) / 2); }
+    this.hb = holder ? Math.min(1, this.hb + dt * 7) : Math.max(0, this.hb - dt * 9); if (jump && !holder) this.hb = 0;
+    if (this.hb > 0) { bx += (this.hv.x - bx) * this.hb; by += (Math.max(.2, this.hv.y) - by) * this.hb; bz += (this.hv.z - bz) * this.hb; }
+    this.ball.position.set(bx, by, bz); this.spin.copy(this.ball.position).sub(this.lastBall); const d = this.spin.length(); if (d > .001 && d < 4 && this.hb < .5) this.ball.rotateOnWorldAxis(this.axis.set(this.spin.z, 0, -this.spin.x).normalize(), d / .2 * .6); this.lastBall.copy(this.ball.position);
+    this.ball.scale.setScalar(this.mode === 'top' ? 2.4 : 1); this.ring.visible = !!carrier && !B.hands; if (carrier) { this.ring.position.set(carrier.x, .03, carrier.z); this.ring.scale.setScalar(this.mode === 'top' ? 2.2 : 1); }
+    this.ripple(m);
+    this.crowd.forEach((c, i) => (c.position.y = this.cheer > 0 ? Math.abs(Math.sin(this.t * 7 + i * 1.6)) * .42 * this.cheer : Math.abs(Math.sin(this.t * 1.6 + i)) * .035));
+    this.camera(A.dir, bx, by, bz, real); this.sun.target.position.set(clamp(bx, -28, 28), 0, 0); this.sun.position.set(this.sun.target.position.x - 28, 62, 34);
+    this.r.render(this.scene, this.cam); this.watchSpeed(real); this.fresh = false; this.started = true; return flash;
+  }
+  private axis = new T.Vector3();
+  private kids(m: Match, A: Snap, dt: number) {
+    const M4 = new T.Matrix4();
+    KIDS.forEach(([x, y], i) => {
+      const g = this.rigs[CREW + i], t = m.kid?.i === i ? (this.now - m.kid.at) * DT : 9, throwing = t > -.5 && t < .5; g.x = x - HX; g.z = y - HZ;
+      const look = Math.atan2(A.b[0] - x, A.b[1] - y); if (throwing && B0(m)) g.face = Math.atan2(m.restart!.x - x, m.restart!.y - y); else g.face += clamp(Math.atan2(Math.sin(look - g.face), Math.cos(look - g.face)), -1.5 * dt, 1.5 * dt);
+      const a = throwing ? action([{ k: 'throwin', at: m.kid!.at, from: 0, pw: 1, side: 1, z: 0, down: 0 }], this.now, DT, () => 1, false) : null; if (t >= 0 && t < 4) this.kidHold[i] = 0; else this.kidHold[i] = 1;
+      const p = gait(0, 0, 1, 0, this.t, i); mix(p, { ...p, ...HOLD }, this.kidHold[i]); if (a) mix(p, a.p, a.w); this.apply(g, p, 0, 0, 0, .8); this.place(g, true, true);
+      const e = g.j.hand[0].matrixWorld.elements, f = g.j.hand[1].matrixWorld.elements, s = this.kidHold[i] ? 1 : 0; this.balls.setMatrixAt(i, M4.makeScale(s, s, s).setPosition((e[12] + f[12]) / 2, (e[13] + f[13]) / 2, (e[14] + f[14]) / 2));
+    });
+    const o = A.spare, s = o ? 1 : 0; this.balls.setMatrixAt(KIDS.length, M4.makeScale(s, s, s).setPosition((o?.x ?? 0) - HX, (o?.z ?? 0) + .2, (o?.y ?? 0) - HZ)); this.balls.instanceMatrix.needsUpdate = true;
+  }
+  private camera(dir: number, bx: number, by: number, bz: number, real: number) {
     const e = new T.Vector3(), l = new T.Vector3(), z = this.zoom; let fov = 30; this.cam.up.set(0, 1, 0);
     if (this.mode === 'tv') { l.set(clamp(bx, -40, 40), 0, bz * .5 - 2); e.set(bx * .8, 25 * z, l.z + 60 * z); }
     else if (this.mode === 'close') { fov = 38; l.set(bx, 1.2 + by * .3, bz); e.set(bx * .985, 5.5 * z, bz + 20 * z); }
-    else if (this.mode === 'behind') { const d = m.dir(this.o.side); fov = 40; const x = d * clamp(d * bx, -44, 34); l.set(x + d * 10, 0, bz * .5); e.set(x - d * 29 * z, 14 * z, bz * .45); }
+    else if (this.mode === 'behind') { const d = dir; fov = 40; const x = d * clamp(d * bx, -44, 34); l.set(x + d * 10, 0, bz * .5); e.set(x - d * 29 * z, 14 * z, bz * .45); }
     else { fov = 36; const need = Math.max((PW + 10) / 2, (PL + 8) / 2 / this.cam.aspect) / Math.tan(fov * Math.PI / 360); l.set(0, 0, 0); e.set(0, need * z, .01); }
     const s = this.fresh ? 1 : 1 - Math.exp(-real * (this.mode === 'close' ? 4 : 2.6)); this.eye.lerp(e, s); this.look.lerp(l, s);
     if (this.cam.fov !== fov) { this.cam.fov = fov; this.cam.updateProjectionMatrix(); }
-    this.cam.position.copy(this.eye); this.cam.lookAt(this.look); const near = this.mode === 'top';
+    this.cam.position.copy(this.eye); this.cam.lookAt(this.look); const near = this.mode === 'top'; if (this.nearBoard) this.nearBoard.visible = near || this.eye.z < HZ + 4;
     this.stands.forEach((x, i) => { const on = !near && !x.hide(this.eye); x.g.visible = on; this.crowd[i * 2].visible = this.crowd[i * 2 + 1].visible = on; });
   }
   setCam(c: Cam) { this.mode = c; this.fresh = true; this.zoom = 1; }
@@ -232,5 +299,6 @@ export class Pitch3D {
     this.numbers.forEach(t => t.dispose()); this.sun.dispose(); this.r.dispose(); this.r.forceContextLoss();
   }
 }
+const B0 = (m: Match) => m.restart !== null;
 /** Where the shirt number sits, relative to the chest. */
 const BACK = new T.Matrix4().makeRotationY(Math.PI).setPosition(0, .32, -.135);

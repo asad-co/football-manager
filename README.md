@@ -22,6 +22,7 @@ Saves live in your browser's storage for that address, so keep using the same br
 | `src/season.ts` | Money, fitness, promotion, ageing, youth players, and quick results for every other match |
 | `src/migrate.ts` | Upgrades saves from the old one-country version |
 | `src/ui/pitch3d.ts` | The 3D match view (three.js). It only draws, so it can't change a result |
+| `src/ui/moves.ts` | How bodies move in 3D: running styles, kicks, headers, tackles, falls, throw-ins, saves |
 | `src/main.ts`, `src/ui/` | Screens and the live match view |
 
 ## Checks

@@ -10,7 +10,7 @@ export class MatchView {
   m: Match; side: 0 | 1; paused = false; speed = 1; tab: 'feed' | 'tactics' | 'subs' | 'stats' | 'pens' = 'feed';
   private kick = 0; private kickT = 0; // penalties shown so far in a shoot-out
   private raf = 0; private acc = 0; private last = 0; private shown = -1; private kit: [string, string]; private out = 0; private ro: ResizeObserver; private ended = false;
-  private p3: Pitch3D | null = null; private from = { t: 0, now: 0 }; private note = '';
+  private p3: Pitch3D | null = null; private from = 0; private note = '';
   constructor(private g: Game, private f: Fixture, m: Match, private root: HTMLElement, private done: () => void) {
     this.m = m; this.side = f.h === g.user ? 0 : 1;
     const h = g.clubs[f.h], a = g.clubs[f.a]; this.kit = kits(h, a);
@@ -41,7 +41,7 @@ export class MatchView {
     if (!this.paused && !this.m.finished) {
       this.acc += dt * this.speed;
       while (this.acc >= DT && !this.m.finished) {
-        this.acc -= DT; this.m.tick();
+        this.acc -= DT; this.m.tick(); this.p3?.record(this.m);
         if (this.m.halfTime) { this.pause(true, 'Start second half'); this.acc = 0; break; }
       }
     }
@@ -73,7 +73,7 @@ export class MatchView {
     switch (b.dataset.m) {
       case 'pause': this.pause(!this.paused); break;
       case 'speed': this.speed = +v; this.root.querySelectorAll<HTMLElement>('[data-m=speed]').forEach(x => x.setAttribute('aria-pressed', String(x === b))); break;
-      case 'skip': this.m.runToEnd(); this.draw(1); this.end(); break;
+      case 'skip': this.m.runToEnd(); this.p3?.reset(); this.draw(1); this.end(); break;
       case 'pens': this.wrap(); break;
       case 'tab': this.tab = v as typeof this.tab; this.panel(); break;
       case 'out': this.out = this.out === +v ? 0 : +v; this.panel(); break;
@@ -110,8 +110,8 @@ export class MatchView {
   private draw(k: number) {
     const fl = this.root.querySelector<HTMLElement>('#fl');
     if (this.p3 && this.view !== '2d') {
-      const now = performance.now(), t = this.m.clock - 1 + k, a = this.from, dt = Math.max(0, Math.min(.5, (t * DT) - a.t)), real = Math.min(1, (now - a.now) / 1000); this.from = { t: t * DT, now };
-      this.p3.draw(this.m, k, dt, real, this.g.settings.names); if (fl) { fl.hidden = this.m.goalFlash <= 0; fl.style.opacity = String(Math.min(1, this.m.goalFlash)); } return;
+      const now = performance.now(), real = Math.min(1, (now - this.from) / 1000); this.from = now;
+      const flash = this.p3.draw(this.m, k, real, this.g.settings.names); if (fl) { fl.hidden = flash <= 0; fl.style.opacity = String(Math.min(1, flash)); } return;
     }
     if (fl) fl.hidden = true;
     const cv = this.root.querySelector<HTMLCanvasElement>('#cv'); if (!cv) return;
@@ -132,9 +132,10 @@ export class MatchView {
       c.fillStyle = ink(col); c.font = `600 ${1.45 * s}px "Barlow Condensed"`; c.textBaseline = 'middle'; c.fillText(String(q.slot + 1), x, y + s * .06);
       if (this.g.settings.names) { c.font = `500 ${1.5 * s}px "Barlow Condensed"`; c.fillStyle = q.team === this.side ? '#fff' : 'rgba(255,255,255,.7)'; c.textBaseline = 'top'; c.fillText(q.p.name.split(' ').slice(1).join(' '), x, y + rad * 1.2); }
     }
+    if (m.spare) { c.fillStyle = 'rgba(255,255,255,.75)'; c.beginPath(); c.arc(X(m.spare.x), Y(m.spare.y), .5 * s, 0, 7); c.fill(); }
     const bx = X(L(b.px, b.x)), by = Y(L(b.py, b.y)), z = L(b.pz, b.z);
     c.fillStyle = 'rgba(0,0,0,.35)'; c.beginPath(); c.arc(bx + z * s * .2, by + z * s * .25, .5 * s, 0, 7); c.fill();
     c.fillStyle = '#fff'; c.strokeStyle = '#111'; c.lineWidth = Math.max(1, s * .1); c.beginPath(); c.arc(bx, by - z * s * .35, (.58 + z * .05) * s, 0, 7); c.fill(); c.stroke();
-    if (m.goalFlash > 0) { c.fillStyle = `rgba(0,0,0,${.45 * Math.min(1, m.goalFlash)})`; c.fillRect(0, Y(PW / 2) - 7 * s, cv.width, 14 * s); c.fillStyle = `rgba(255,255,255,${Math.min(1, m.goalFlash)})`; c.font = `700 ${11 * s}px "Barlow Condensed"`; c.textBaseline = 'middle'; c.fillText('GOAL', cv.width / 2, Y(PW / 2) + s * .6); }
+    if (m.goalFlash > 0) { c.fillStyle = `rgba(0,0,0,${.45 * Math.min(1, m.goalFlash)})`; c.fillRect(0, Y(PW - 9) - 6 * s, cv.width, 12 * s); c.fillStyle = `rgba(255,255,255,${Math.min(1, m.goalFlash)})`; c.font = `700 ${9 * s}px "Barlow Condensed"`; c.textBaseline = 'middle'; c.fillText('GOAL', cv.width / 2, Y(PW - 9) + s * .6); }
   }
 }
