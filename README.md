@@ -29,6 +29,7 @@ Saves live in your browser's storage for that address, so keep using the same br
     npx tsx scripts/sliders.ts    # effect of each tactic slider alone
     npx tsx scripts/restarts.ts   # are players in position at kick-offs, corners and free kicks?
     npm run seasons               # competitions, finances, squads and ageing over 10 seasons
+    npx tsx scripts/lengths.ts    # do 3, 5, 10 and 20 minute matches give similar results?
     npx tsx scripts/calib.ts      # fits the quick results to the match engine
 
 Each uses several CPU cores and takes about a minute. Set `N` or `LANES` to change the sample size or core count.

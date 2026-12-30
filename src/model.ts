@@ -139,7 +139,7 @@ export interface Fixture {
 export interface Offer { id: number; player: number; from: number; fee: number; max: number }
 export interface News { step: number; year: number; text: string; kind: 'info' | 'deal' | 'match' | 'warn' }
 export interface Ledger { gate: number; tv: number; prize: number; sales: number; buys: number; wages: number }
-export interface Settings { matchMinutes: 3 | 5 | 10; names: boolean; autoSubs: boolean }
+export interface Settings { matchMinutes: 3 | 5 | 10 | 20; names: boolean; autoSubs: boolean }
 export interface Prize { step: number; label: string; amount: number }
 export interface Season { year: number; champ: number[]; userPos: number; userDiv: number; top: { name: string; goals: number; club: string }; cups?: number[]; euro?: number[]; won?: string[]; prize?: number }
 export interface Game {

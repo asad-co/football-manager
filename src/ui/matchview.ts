@@ -1,10 +1,7 @@
-import { DT, MATCH_SECONDS, Match, PL, PW } from '../engine';
+import { DT, Match, PL, PW } from '../engine';
 import * as M from '../model';
 import type { Fixture, Game } from '../model';
 import { crest, fitBar, ink, kits, posTag, sliders, SLIDERS } from './bits';
-
-/** Typical stopped-clock seconds per match, so a "5 minute" match really lasts about 5 minutes. See scripts/restarts.ts. */
-const STOPPAGES = 50;
 
 export class MatchView {
   m: Match; side: 0 | 1; paused = false; speed = 1; tab: 'feed' | 'tactics' | 'subs' | 'stats' | 'pens' = 'feed';
@@ -25,7 +22,7 @@ export class MatchView {
   private loop = (now: number) => {
     const dt = Math.min(.1, (now - this.last) / 1000); this.last = now;
     if (!this.paused && !this.m.finished) {
-      this.acc += dt * this.speed * (MATCH_SECONDS + STOPPAGES) / (this.g.settings.matchMinutes * 60);
+      this.acc += dt * this.speed;
       while (this.acc >= DT && !this.m.finished) {
         this.acc -= DT; this.m.tick();
         if (this.m.halfTime) { this.pause(true, 'Start second half'); this.acc = 0; break; }
@@ -50,7 +47,7 @@ export class MatchView {
     this.root.querySelector('.ctl')!.innerHTML = '<button class="go" data-m="finish">Continue to results</button>';
   }
   private hud() {
-    const m = this.m; this.$('sc').textContent = `${m.score[0]}–${m.score[1]}`; this.$('clk').textContent = m.pens ? (this.kick < m.kicks.length ? 'Penalties' : `${m.pens[0]}–${m.pens[1]} on penalties`) : m.finished ? 'Full-time' : m.half === 2 && this.paused && m.time < MATCH_SECONDS / 2 + .1 ? 'Half-time' : `${m.minute}'`;
+    const m = this.m; this.$('sc').textContent = `${m.score[0]}–${m.score[1]}`; this.$('clk').textContent = m.pens ? (this.kick < m.kicks.length ? 'Penalties' : `${m.pens[0]}–${m.pens[1]} on penalties`) : m.finished ? 'Full-time' : m.half === 2 && this.paused && m.time < m.length / 2 + .1 ? 'Half-time' : `${m.minute}'`;
     if (m.events.length !== this.shown) { this.shown = m.events.length; const e = m.events[m.events.length - 1], t = this.root.querySelector('#tick'); if (t) t.textContent = e.text; if (this.tab === 'feed' || e.kind === 'sub' || e.kind === 'injury') this.panel(); }
     if (this.tab === 'stats' && !m.finished && Math.random() < .03) this.panel();
   }

@@ -6,6 +6,7 @@ import type { Game, Player, Pos } from './model';
 import { autoPick, available, newGame, playedDiv, player, squad, table, tidyLineup, wageBill } from './world';
 import * as K from './market';
 import * as S from './season';
+import { playSeconds } from './engine';
 import { migrate } from './migrate';
 import { crest, fitBar, ink, num, onWhite, ord, posTag, potText, sliders, SLIDERS, status } from './ui/bits';
 import { clubLine as line, cupsPage, financesPage, resultList, tableHtml, zoneKey, type CupPick } from './ui/pages';
@@ -173,7 +174,7 @@ function league() {
 const playedDivs = () => new Map(g!.fixtures.filter(f => f.kind === 'L' && f.rd === 1).flatMap(f => [[f.h, f.div], [f.a, f.div]] as [number, number][]));
 function clubView() {
   const s = g!.settings, A = M.countryOf(me().div) * 2;
-  return `<div class="grid"><section><h3>Settings</h3><h4>Match length</h4><div class="chips">${[3, 5, 10].map(m => `<button data-act="mins" data-v="${m}" aria-pressed="${s.matchMinutes === m}">${m} minutes</button>`).join('')}</div><label class="chk"><input type="checkbox" data-set="names" ${s.names ? 'checked' : ''}> Show player names on the pitch</label><label class="chk"><input type="checkbox" data-set="autoSubs" ${s.autoSubs ? 'checked' : ''}> Let my assistant make substitutions</label></section>
+  return `<div class="grid"><section><h3>Settings</h3><h4>Match length</h4><div class="chips">${[3, 5, 10, 20].map(m => `<button data-act="mins" data-v="${m}" aria-pressed="${s.matchMinutes === m}">${m} minutes</button>`).join('')}</div><p class="hint">For the whole match. Play runs at the same speed on every setting, and longer matches have more of it.</p><label class="chk"><input type="checkbox" data-set="names" ${s.names ? 'checked' : ''}> Show player names on the pitch</label><label class="chk"><input type="checkbox" data-set="autoSubs" ${s.autoSubs ? 'checked' : ''}> Let my assistant make substitutions</label></section>
   <section><h3>Save</h3><p class="hint">The game saves itself in this browser after everything you do.</p><button data-act="quit">Back to club selection</button></section>
   <section class="wide scroll"><h3>History</h3>${g!.history.length ? `<table class="lg"><thead><tr><th>Season</th><th>You finished</th><th>You won</th><th>Prize money</th><th>${M.DIVS[A]}</th><th>${M.DIVS[A + 1]}</th><th>${M.cupName(A)}</th><th>${M.EUROS[0]}</th><th>Your league's top scorer</th></tr></thead><tbody>${g!.history.map(h => `<tr><td>${h.year}/${(h.year + 1) % 100}</td><td>${ord(h.userPos)}, ${M.DIVS[h.userDiv]}</td><td>${h.won?.join(', ') || '–'}</td><td>${h.prize === undefined ? '–' : M.money(h.prize)}</td><td>${clubLine(h.champ[0])}</td><td>${clubLine(h.champ[1])}</td><td>${h.cups ? clubLine(h.cups[0]) : '–'}</td><td>${h.euro ? clubLine(h.euro[0]) : '–'}</td><td>${h.top.name}, ${h.top.goals}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">Finish a season to start your history.</p>'}</section></div>`;
 }
@@ -186,7 +187,7 @@ function openMatch() {
   modal.innerHTML = `<div class="veil"><div class="card pre" role="dialog" aria-label="Match"><p><b>${M.compName(f)}</b>, ${M.roundName(f).toLowerCase()}${f.neutral ? ', neutral ground' : ''}</p><div class="vs">${[f.h, f.a].map(id => `<div>${crest(g!.clubs[id], 72)}<b>${g!.clubs[id].name}</b></div>`).join('<i>v</i>')}</div><p>${o.short} line up in ${o.tactic.formation} and play ${o.style}. You're set to ${me().tactic.formation}.${M.isKnockout(f) ? ' If it ends level, penalties decide it.' : ''}</p><footer><button class="go" data-act="watch">Watch (${g!.settings.matchMinutes} min)</button><button data-act="instant">Instant result</button><button data-act="totactics">Change tactics</button></footer></div></div>`;
 }
 function watch() {
-  modal.innerHTML = ''; const f = S.userFixture(g!)!, m = S.makeMatch(g!, f);
+  modal.innerHTML = ''; const f = S.userFixture(g!)!, m = S.makeMatch(g!, f, false, playSeconds(g!.settings.matchMinutes));
   match = new MatchView(g!, f, m, app, () => { const mm = match!.m; match = null; void finishRound(mm); });
 }
 /** Skip dates when you have no match, so Continue always leads to something. */

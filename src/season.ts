@@ -15,8 +15,8 @@ export const setupFor = (g: Game, id: number, ai: boolean): Setup => {
   return { club: id, name: c.short, tactic: c.tactic, xi: c.lineup.map(i => player(g, i)), bench: c.bench.map(i => player(g, i)), ai };
 };
 export const userFixture = (g: Game, s = g.step) => g.fixtures.find(f => f.step === s && (f.h === g.user || f.a === g.user));
-export const makeMatch = (g: Game, f: Fixture, assisted = false) =>
-  new Match({ ...setupFor(g, f.h, f.h !== g.user || assisted), subs: g.settings.autoSubs }, { ...setupFor(g, f.a, f.a !== g.user || assisted), subs: g.settings.autoSubs }, withRng(g, r => r.int(1, 2 ** 30)), { knockout: M.isKnockout(f), neutral: f.neutral });
+export const makeMatch = (g: Game, f: Fixture, assisted = false, seconds?: number) =>
+  new Match({ ...setupFor(g, f.h, f.h !== g.user || assisted), subs: g.settings.autoSubs }, { ...setupFor(g, f.a, f.a !== g.user || assisted), subs: g.settings.autoSubs }, withRng(g, r => r.int(1, 2 ** 30)), { knockout: M.isKnockout(f), neutral: f.neutral, seconds });
 
 /** Problems that stop the user kicking off. */
 export function lineupProblem(g: Game): string | null {
