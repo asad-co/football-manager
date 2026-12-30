@@ -13,7 +13,9 @@ During a match:
 | --- | --- |
 | Space | Pause and continue |
 | C | Next camera |
+| ← → | Previous or next team style |
 | T | Show or hide commentary, tactics, subs and stats |
+| F | Full screen on and off |
 | Esc | Menu: speed, camera, sound, skip to the end |
 
 Saves live in your browser's storage for that address, so keep using the same browser.

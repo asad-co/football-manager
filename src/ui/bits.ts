@@ -47,3 +47,8 @@ export function audioInput(s: M.Settings, i: HTMLInputElement) {
   else { s.audio = { ...(s.audio ?? M.AUDIO), [k]: +i.value }; i.parentElement!.querySelector('output')!.textContent = loud(+i.value); }
   return true;
 }
+/** Fill the screen, or go back to the window. Where the browser allows it, Esc still opens the match menu, and holding Esc leaves full screen. */
+export async function fullScreen() {
+  const keys = (navigator as { keyboard?: { lock?: (k: string[]) => Promise<void> } }).keyboard;
+  try { if (document.fullscreenElement) await document.exitFullscreen(); else { await document.documentElement.requestFullscreen(); await keys?.lock?.(['Escape']); } } catch (e) { console.warn('Full screen unavailable', e); }
+}

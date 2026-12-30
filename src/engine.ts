@@ -12,6 +12,8 @@ function finishing(sec: number) {
   const i = Math.max(1, FINISHING.findIndex(f => f[0] >= sec)), a = FINISHING[i - 1], b = FINISHING[i], t = clamp((sec - a[0]) / (b[0] - a[0]), 0, 1);
   return { aim: a[1] + (b[1] - a[1]) * t, save: a[2] + (b[2] - a[2]) * t, eager: a[3] + (b[3] - a[3]) * t };
 }
+/** Average added minutes in a match, and seconds spent letting attacks finish. Taken off the 90 so a match still lasts as long as its setting says. */
+const ADDED = 6, LATE = 8;
 /** How strongly ability gaps show on the pitch. 1 = raw attributes; lower gives underdogs a chance. */
 const SPREAD = .36;
 type T = 0 | 1;
@@ -36,7 +38,7 @@ export interface MP {
 }
 export interface Setup { club: number; name: string; tactic: Tactic; xi: Player[]; bench: Player[]; ai: boolean; subs?: boolean }
 export interface TStats { shots: number; on: number; xg: number; pass: number; ok: number; poss: number; fouls: number; corners: number; tackles: number; yellow: number; red: number }
-export interface Ev { min: number; team: T; kind: 'goal' | 'pen' | 'chance' | 'card' | 'sub' | 'injury' | 'info'; text: string; pid?: number }
+export interface Ev { min: number; /** Minutes into added time, or 0. */ plus: number; team: T; kind: 'goal' | 'pen' | 'chance' | 'card' | 'sub' | 'injury' | 'info'; text: string; pid?: number }
 type RType = 'kickoff' | 'throw' | 'goalkick' | 'corner' | 'free' | 'pen';
 interface Restart { type: RType; team: T; x: number; y: number; t: number; taker: MP; quick: boolean; since: number; ball: 'loose' | 'carry' | 'air' | 'ready'; goal: boolean; run: boolean; who: MP | null; wait: number; path: number[]; subbed: boolean; /** Defenders lined up in front of a free kick. */ wall: MP[] }
 interface Shot { by: MP; xg: number; t: number; assist: MP | null; header: boolean; resolved: boolean; on: boolean; pen: boolean; ky: number; h: number; eta: number; shift: number }
@@ -81,11 +83,13 @@ export class Match {
   private chasers: (MP | null)[] = [null, null]; private path: { x: number; y: number; z: number; t: number }[] = [];
   private aiIn = 0; private lineX = [0, 0]; private kickFirst: T;
 
-  /** Seconds of play, and how much each second counts compared with a standard match. */
+  /** Added minutes for this half, once the board has gone up, and the time lost so far that earns them. */
+  added: number | null = null; private lost = 0;
+  /** Seconds of play in 90 minutes on the match clock, without added time, and how much each second counts compared with a standard match. */
   readonly length: number; private k: number; private fin: ReturnType<typeof finishing>;
 
   constructor(home: Setup, away: Setup, seed: number, private opt: { knockout?: boolean; neutral?: boolean; seconds?: number } = {}) {
-    this.r = new Rng(seed); this.length = opt.seconds ?? MATCH_SECONDS; this.k = MATCH_SECONDS / this.length; this.fin = finishing(this.length);
+    this.r = new Rng(seed); const sec = opt.seconds ?? MATCH_SECONDS; this.length = (sec - LATE) / (1 + ADDED / 90); this.k = MATCH_SECONDS / sec; this.fin = finishing(sec);
     this.teams = [home, away].map(t => ({ ...t, tactic: structuredClone(t.tactic) }));
     this.bench = [[...home.bench], [...away.bench]]; for (const b of this.bench) b.forEach((p, i) => this.nums.set(p.id, 12 + i));
     for (const t of [0, 1] as T[]) this.teams[t].xi.forEach((p, i) => this.on[t].push(this.mk(p, t, i)));
@@ -97,6 +101,10 @@ export class Match {
   /** Steps played, including while the match clock is stopped. */
   clock = 0;
   get minute() { return Math.min([45, 90, 105, 120][this.half - 1], Math.floor(this.time / this.length * 90) + 1); }
+  /** When this half is due to end, before added time. */
+  private get due() { return this.length * [.5, 1, 7 / 6, 4 / 3][this.half - 1]; }
+  /** Minutes into added time, or 0. It stays on the last one while an attack is allowed to finish. */
+  get plus() { return this.added === null ? 0 : clamp(Math.floor((this.time - this.due) / this.length * 90) + 1, 1, this.added); }
   private cue(k: Cue['k'], team: T, who?: MP, by?: MP, v?: number) { this.cues.push({ at: this.clock, k, team, who, by, v }); }
   all() { return [...this.on[0], ...this.on[1]]; }
   everyone() { return [...this.all(), ...this.used]; }
@@ -112,7 +120,7 @@ export class Match {
     for (const k of ATTRS) m.a[k] = (.64 + (m.p.a[k] / 100 - .64) * SPREAD) * f;
   }
   private act(m: MP, k: Act['k'], o: Partial<Act> = {}) { m.acts.push({ k, at: this.clock, from: this.clock, pw: .5, side: 1, z: 0, down: 0, ...o }); if (m.acts.length > 5) m.acts.shift(); }
-  private say(team: T, kind: Ev['kind'], text: string, pid?: number) { this.events.push({ min: this.minute, team, kind, text, pid }); }
+  private say(team: T, kind: Ev['kind'], text: string, pid?: number) { this.events.push({ min: this.minute, plus: this.plus, team, kind, text, pid }); }
 
   // --- frame helpers: relative coordinates always attack towards +x
   dir(t: T) { return (t === 0) === (this.half % 2 === 1) ? 1 : -1; }
@@ -152,11 +160,13 @@ export class Match {
   }
   /** Change your mind, as long as the player hasn't started to walk off. */
   cancelSub(outId: number) { this.changes = this.changes.filter(c => c.on || c.out.p.id !== outId || c.out.hurt); }
+  /** Time on the pitch, in seconds of a standard match. Added time doesn't count. */
+  private played(m: MP) { return Math.max(0, this.time - m.from) * MATCH_SECONDS / this.length; }
   private swap(c: Change) {
     const { team: t, out: o, n } = c, i = this.on[t].indexOf(o); this.changes = this.changes.filter(x => x !== c); if (i < 0) return;
     n.slot = o.slot; n.pos = o.pos; n.from = this.time; this.refresh(n); // the shape may have changed since it was asked for
     this.on[t][i] = n; this.bench[t] = this.bench[t].filter(p => p !== c.in); this.subsLeft[t]--;
-    o.mins = (this.time - o.from) * this.k; o.off = true; this.used.push(o);
+    o.mins = this.played(o); this.lost += .25; o.off = true; this.used.push(o);
     if (this.owner === o) this.owner = n;
     if (this.restart?.taker === o) this.restart.taker = n;
     if (this.target === o) this.target = n;
@@ -184,7 +194,7 @@ export class Match {
   }
   private remove(m: MP) {
     this.changes = this.changes.filter(c => c.out !== m);
-    m.off = true; m.mins = (this.time - m.from) * this.k; this.on[m.team] = this.on[m.team].filter(x => x !== m); this.used.push(m);
+    m.off = true; m.mins = this.played(m); this.on[m.team] = this.on[m.team].filter(x => x !== m); this.used.push(m);
     if (this.owner === m) this.owner = null;
     if (this.target === m) this.target = null;
     this.chasers = [null, null];
@@ -202,7 +212,11 @@ export class Match {
     this.halfTime = this.linedUp = false;
     if (!this.restart || this.restart.t > 0) this.time += dt; // clock stops while teams get set
     this.goalFlash = Math.max(0, this.goalFlash - dt);
-    if (!this.so && this.time >= this.length * [.5, 1, 7 / 6, 4 / 3][this.half - 1] && !this.shot && this.restart?.type !== 'pen') {
+    if (!this.so && this.added === null && this.time >= this.due) {
+      this.added = clamp(Math.round([.6, 1.8, .2, .4][this.half - 1] + this.lost + this.r.range(0, 1)), 1, 9);
+      this.say(0, 'info', `${this.added} added minute${this.added > 1 ? 's' : ''} at the end of ${['the first half', 'the match', 'the first half of extra time', 'extra time'][this.half - 1]}.`);
+    }
+    if (!this.so && this.added !== null && this.time >= this.due + this.added * this.length / 90 && this.calm()) {
       const level = !!this.opt.knockout && this.score[0] === this.score[1];
       if (this.half === 1 || this.half === 3 || (this.half === 2 && level)) this.nextHalf();
       else if (level) this.startShootout();
@@ -220,18 +234,28 @@ export class Match {
     else { this.stats[this.poss].poss += dt; if (this.owner) this.withBall(dt); else this.freeBall(dt); }
   }
 
+  /** Whether the referee can blow for the end of a half: never in the middle of an attack, only once the defenders have won the ball and got it clear, or it is out of play. */
+  private calm() {
+    if (this.shot || this.booking) return false;
+    const s = this.restart, long = this.time > this.due + this.added! * this.length / 90 + 30; // an attack can't go on for ever
+    if (s) return s.type !== 'pen' && s.since > (s.goal ? 4 : 1) && (long || !(s.type === 'corner' || (s.type === 'free' && this.rx(s.team, s.x) > 66)));
+    if (this.hands || this.owner?.slot === 0) return true; // safe with the keeper
+    const x = this.rx(this.poss, this.ball.x); if (long) return x > 25 && x < 80;
+    return !!this.owner && x > 25 && x < PL / 2;
+  }
   private tally() { return `${this.teams[0].name} ${this.score[0]}–${this.score[1]} ${this.teams[1].name}`; }
   /** Half-time, or the start of either period of extra time. */
   private nextHalf() {
     const was = this.half; this.wrapUp(); this.owner = null; this.shot = null; this.restart = null; this.cue('break', 0, undefined, undefined, was);
     this.say(0, 'info', was === 1 ? `Half-time: ${this.tally()}.` : was === 2 ? `Full-time: ${this.tally()}. We go to 30 minutes of extra time.` : `Half-time in extra time: ${this.tally()}.`);
+    this.time = this.due; this.added = null; this.lost = 0; this.tries.clear(); // added time doesn't carry over to the next half
     this.half++; this.halfTime = true; if (was === 2) { this.extra = true; this.subsLeft = this.subsLeft.map(n => n + 1); this.kickFirst = this.r.chance(.5) ? 0 : 1; }
     for (const m of this.all()) m.energy = Math.min(100, m.energy + (was === 3 ? 1 : 5));
     this.setRestart('kickoff', this.half % 2 ? this.kickFirst : (1 - this.kickFirst) as T, PL / 2, MID, 1.2); this.lineUp();
   }
   private finish() {
     if (this.booking) this.endBooking(); this.changes = []; this.finished = true;
-    for (const m of this.all()) m.mins = (this.time - m.from) * this.k;
+    for (const m of this.all()) m.mins = this.played(m);
     this.cue('end', 0); this.say(0, 'info', `${this.extra ? 'After extra time' : 'Full-time'}: ${this.tally()}.`); this.finalRatings();
   }
 
@@ -728,7 +752,7 @@ export class Match {
     return false;
   }
   private goal(s: Shot) {
-    const t = s.by.team; this.scorer = s.by; this.score[t]++; this.lastGoal = t; s.by.goals++; s.by.rating += .95; this.shot = null; this.goalFlash = 2.5;
+    const t = s.by.team; this.lost += .5; this.scorer = s.by; this.score[t]++; this.lastGoal = t; s.by.goals++; s.by.rating += .95; this.shot = null; this.goalFlash = 2.5;
     let how = s.header ? 'heads in' : s.xg > .3 ? 'taps in' : s.xg < .05 ? 'scores from long range' : this.r.pick(['finishes', 'scores', 'beats the keeper']);
     if (s.assist) { s.assist.assists++; s.assist.rating += .6; how += `, set up by ${last(s.assist)}`; }
     this.cue('goal', t, s.by, s.assist ?? undefined, s.xg); this.say(t, 'goal', `GOAL! ${last(s.by)} ${how}. ${this.score[0]}–${this.score[1]}`, s.by.p.id);
@@ -755,6 +779,7 @@ export class Match {
     else this.setRestart('free', o.team, this.ball.x, this.ball.y, rx > 72 ? 2.2 : 1.1);
   }
   private card(m: MP, red: boolean) {
+    this.lost += .4;
     this.cue(red ? 'red' : m.yellow ? 'second' : 'yellow', m.team, m);
     if (!red) { m.yellow++; m.rating -= .2; this.stats[m.team].yellow++; this.say(m.team, 'card', `Yellow card for ${last(m)}${m.yellow > 1 ? ', and that is a second. Sent off!' : '.'}`, m.p.id); this.booking = { who: m, red: m.yellow > 1, second: m.yellow > 1, at: this.clock }; if (m.yellow < 2) return; }
     else this.say(m.team, 'card', `Red card! ${last(m)} is sent off.`, m.p.id);
@@ -763,7 +788,7 @@ export class Match {
   }
   private injure(m: MP) {
     if (this.leaving(m)) { m.hurt = true; return; }
-    m.hurt = true; this.cue('hurt', m.team, m); this.say(m.team, 'injury', `${last(m)} is injured and can't continue.`, m.p.id);
+    m.hurt = true; this.lost += .8; this.cue('hurt', m.team, m); this.say(m.team, 'injury', `${last(m)} is injured and can't continue.`, m.p.id);
     const pick = this.bestSub(m.team, m);
     if (!pick || !this.sub(m.team, m.p.id, pick.id)) this.remove(m);
   }

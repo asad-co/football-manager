@@ -8,7 +8,7 @@ import * as K from './market';
 import * as S from './season';
 import { playSeconds } from './engine';
 import { migrate } from './migrate';
-import { audioInput, audioPanel, crest, fitBar, ink, num, onWhite, ord, posTag, potText, sliders, SLIDERS, status } from './ui/bits';
+import { audioInput, audioPanel, crest, fitBar, fullScreen, ink, num, onWhite, ord, posTag, potText, sliders, SLIDERS, status } from './ui/bits';
 import { clubLine as line, cupsPage, financesPage, fixturesPage, resultList, tableHtml, venueLine, venueTag, zoneKey, type CupPick } from './ui/pages';
 import { MatchView } from './ui/matchview';
 
@@ -114,7 +114,7 @@ function tactics() {
   const sq = squad(g!, c.id).filter(p => !c.lineup.includes(p.id)).sort((a, b) => pos ? M.ratingAt(b, pos) - M.ratingAt(a, pos) : +c.bench.includes(b.id) - +c.bench.includes(a.id) || M.POSITIONS.indexOf(a.pos) - M.POSITIONS.indexOf(b.pos) || M.ovr(b) - M.ovr(a));
   const row = (p: Player) => { const b = c.bench.includes(p.id); return `<div class="prow ${pick?.pid === p.id ? 'sel' : ''}"><button data-act="choosep" data-v="${p.id}" ${available(p) ? '' : 'disabled'}>${posTag(p.pos)}<span>${p.name}<small>${p.type}</small></span>${status(p)}${fitBar(p.fit)}${num(pos ? M.ratingAt(p, pos) : M.ovr(p))}</button><button class="mini" data-act="bench" data-v="${p.id}" aria-pressed="${b}" ${available(p) ? '' : 'disabled'}>Bench</button></div>`; };
   const sp = selP ? player(g!, selP) : null;
-  return `<div class="tac"><section><div class="bar"><label>Formation <select data-chg="formation">${M.FORMATIONS.concat(M.FORMATIONS.includes(t.formation) ? [] : [t.formation]).map(f => `<option ${f === t.formation ? 'selected' : ''}>${f}</option>`).join('')}</select></label><button data-act="auto">Pick best team</button></div><div class="pitch" id="pitch"><span class="box a"></span><span class="box b"></span><span class="mid"></span>${tok}</div><p class="hint">Drag players to reshape the team. Click one, then another, to swap them.</p></section>
+  return `<div class="tac"><section><div class="bar"><label>Formation <select data-chg="formation">${M.FORMATIONS.concat(M.FORMATIONS.includes(t.formation) ? [] : [t.formation]).map(f => `<option ${f === t.formation ? 'selected' : ''}>${f}</option>`).join('')}</select></label><button data-act="auto">Pick best team</button></div><div class="fitp"><div class="pitch" id="pitch"><span class="box a"></span><span class="box b"></span><span class="mid"></span>${tok}</div></div><p class="hint">Drag players to reshape the team. Click one, then another, to swap them.</p></section>
   <section>${sel !== undefined ? `<h3>${sp ? sp.name : 'Empty position'} <small>${M.POS_NAME[pos!]}</small></h3>${sp ? `<p>${sp.type}: ${M.typeOf(sp.type).blurb}</p>${M.familiarity(sp.pos, pos!) < 1 ? `<p class="warn">Natural position is ${M.POS_NAME[sp.pos].toLowerCase()}, so plays at ${Math.round(100 * M.familiarity(sp.pos, pos!))}% here.</p>` : ''}` : ''}${sel ? `<div class="chips">${([['D', 'Stay back'], ['B', 'Balanced'], ['A', 'Get forward']] as const).map(([k, n]) => `<button data-act="duty" data-v="${k}" aria-pressed="${t.slots[sel].duty === k}">${n}</button>`).join('')}</div>` : ''}<h4>Replace with</h4>` : `<h3>Bench and reserves <small>${c.bench.length} of 7 on bench</small></h3>`}<div class="rows">${sq.map(row).join('')}</div></section>
   <section><h3>Team style</h3><div class="chips">${M.STYLES.map(s => `<button data-act="style" data-v="${s.name}" title="${s.blurb}" aria-pressed="${SLIDERS.every(([k]) => s.s[k] === t[k])}">${s.name}</button>`).join('')}</div>${sliders(t, 'tac')}<p class="hint">High pressing and fast tempo tire players sooner. A high line leaves space behind for quick strikers.</p></section></div>`;
 }
@@ -319,4 +319,8 @@ document.addEventListener('submit', e => {
   playerModal();
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !match && !busy && modal.querySelector('.veil[data-act=close]')) { deal = null; modal.innerHTML = ''; } });
+document.addEventListener('keydown', e => { // F for full screen, unless it is being typed into a box
+  if (e.key.toLowerCase() !== 'f' || e.repeat || e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement).closest?.('input:not([type=checkbox]):not([type=range]),select,textarea')) return;
+  e.preventDefault(); void fullScreen();
+});
 render();
