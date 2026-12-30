@@ -141,7 +141,8 @@ export interface Offer { id: number; player: number; from: number; fee: number; 
 export interface Bid { player: number; club: number; fee: number; due: number; state: 'sent' | 'accepted' | 'counter' | 'rejected'; ask?: number }
 export interface News { day?: number; step: number; year: number; text: string; kind: 'info' | 'deal' | 'match' | 'warn' }
 export interface Ledger { gate: number; tv: number; prize: number; sales: number; buys: number; wages: number }
-export interface Settings { matchMinutes: 3 | 5 | 10 | 20; names: boolean; autoSubs: boolean; sound?: boolean; audio?: Audio; /** Whether the side panel is open during a match. */ panel?: boolean; view?: '2d' | 'tv' | 'close' | 'behind' | 'top' }
+export interface Settings { matchMinutes: 3 | 5 | 10 | 20; names: boolean; autoSubs: boolean; sound?: boolean; audio?: Audio; /** Whether the side panel is open during a match. */ panel?: boolean; view?: '2d' | 'tv' | 'close' | 'behind' | 'top'; /** Most pictures drawn a second during a match, 0 for no limit. */ fps?: 30 | 60 | 0; showFps?: boolean }
+export const FPS = 30;
 /** Loudness of each kind of match sound, 0 to 100. */
 export interface Audio { crowd: number; effects: number; voice: number }
 export const AUDIO: Audio = { crowd: 80, effects: 80, voice: 100 };

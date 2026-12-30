@@ -356,9 +356,11 @@ export class Pitch3D {
   }
   setCam(c: Cam) { this.mode = c; this.fresh = true; this.zoom = 1; }
   /** Drop detail step by step if this computer can't keep up. */
+  /** Frame rate limit, so that a limited picture isn't taken for a slow computer. 0 for none. */
+  limit = 0;
   private watchSpeed(real: number) {
     if (document.hidden || real > .5) return; this.slow += real; if (++this.frames < 50) return; const ms = this.slow / this.frames * 1000; this.slow = this.frames = 0;
-    if (ms < 30 || this.level > 3) return; this.level++;
+    if (ms < (this.limit ? Math.max(30, 1250 / this.limit) : 30) || this.level > 3) return; this.level++;
     if (this.level === 1) this.ratio = Math.min(this.ratio, 1); else if (this.level === 2) this.crowd.forEach(c => { c.count >>= 1; (c.children[0] as T.InstancedMesh).count = c.count; }); else if (this.level === 3) this.ratio *= .75; else { this.sun.castShadow = false; }
     this.resize();
   }

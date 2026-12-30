@@ -5,9 +5,12 @@ import type { Cam, Pitch3D } from './pitch3d';
 import { Officials } from './officials';
 import { Sound } from './sound';
 import { venue } from './pages';
-import { audioInput, audioPanel, crest, fitBar, fullScreen, ink, kits, posTag, sliders, SLIDERS } from './bits';
+import { audioInput, audioPanel, crest, fitBar, fullScreen, graphicsPanel, ink, kits, posTag, sliders, SLIDERS } from './bits';
 
 const VIEWS: [Cam | '2d', string][] = [['tv', 'TV'], ['close', 'Close up'], ['behind', 'Behind your team'], ['top', 'From above'], ['2d', 'Flat 2D']];
+
+/** Anything that could change a paused picture. */
+const WAKE = ['pointerdown', 'click', 'keydown', 'wheel', 'input'];
 
 export class MatchView {
   m: Match; side: 0 | 1; paused = false; speed = 1; tab: 'feed' | 'tactics' | 'subs' | 'stats' | 'pens' = 'feed';
@@ -20,14 +23,15 @@ export class MatchView {
     const h = g.clubs[f.h], a = g.clubs[f.a]; this.kit = kits(h, a); const key = (k: string) => `<kbd>${k}</kbd>`, own = f.neutral ? 'You play on neutral ground' : venue(g, f) === 'Home' ? 'You play at home' : 'You play away';
     root.innerHTML = `<div class="match"><div class="field"><canvas id="cv"></canvas><canvas id="c3" hidden></canvas><div class="flash" id="fl" hidden>GOAL</div></div>
       <header class="score"><div class="bug"><span id="clk">1'</span><em id="add" title="Added time" hidden></em><i style="background:${this.kit[0]}"></i><b>${h.short}</b><strong id="sc">0–0</strong><b>${a.short}</b><i style="background:${this.kit[1]}"></i></div><div class="sub" id="ps" hidden></div><small>${own}</small></header>
-      <div class="cap" id="cap" hidden></div><div class="note" id="nt" role="status"></div>
+      <div class="cap" id="cap" hidden></div><div class="note" id="nt" role="status"></div><div class="fps" id="fps" hidden></div>
       <div class="ctl"><button data-m="pause"><span id="pp">Pause</span>${key('Space')}</button><button data-m="menu"><span id="mn">Menu</span>${key('Esc')}</button></div><p class="ticker" id="tick"></p>
       <button class="show" data-m="panel">Commentary and tactics${key('T')}</button>
       <aside><button class="hide" data-m="panel">Hide panel${key('T')}</button><nav class="tabs">${[['feed', 'Commentary'], ['tactics', 'Tactics'], ['subs', 'Subs'], ['stats', 'Stats']].map(([k, n]) => `<button data-m="tab" data-v="${k}">${n}</button>`).join('')}</nav><div id="mp"></div></aside>
       <div class="mveil" id="mv" data-m="shade" hidden></div></div>`;
     this.showPanel(g.settings.panel !== false); document.addEventListener('keydown', this.key); document.addEventListener('keyup', this.keyUp);
     root.onclick = e => this.click(e); root.oninput = e => this.input(e); root.onchange = e => { const k = (e.target as HTMLElement).dataset.snd; if (k) this.snd.sample(k); };
-    this.ro = new ResizeObserver(() => { this.p3?.setInset(this.inset()); this.p3?.resize(); this.draw(1); }); this.ro.observe(root.querySelector('.field')!);
+    for (const e of WAKE) document.addEventListener(e, this.wake, { passive: true });
+    this.ro = new ResizeObserver(() => { this.wake(); this.p3?.setInset(this.inset()); this.p3?.resize(); this.draw(1); }); this.ro.observe(root.querySelector('.field')!);
     this.panel(); this.last = performance.now(); this.raf = requestAnimationFrame(this.loop); void this.setView();
   }
   private get view() { return this.g.settings.view ?? 'tv'; }
@@ -40,7 +44,7 @@ export class MatchView {
     } catch (e) { console.warn('3D view unavailable', e); this.note = "3D isn't available in this browser, so this is the 2D view."; if (this.menu) this.drawMenu(); else this.say(this.note); }
     const on = this.view !== '2d' && !!this.p3; this.$('cv').hidden = on; this.$('c3').hidden = !on;
     if (on) { this.p3!.setCam(this.view as Cam); this.p3!.setInset(this.inset()); this.p3!.resize(); }
-    this.draw(1);
+    this.wake(); this.draw(1);
   }
   // ---------- keys, menu and side panel
   private menu = false; private resume = false; private open = false; private noteT = 0;
@@ -52,6 +56,7 @@ export class MatchView {
     else if (k === 'escape') { e.preventDefault(); this.setMenu(!this.menu); }
     else if (k === 'c') this.nextCam();
     else if (k === 'arrowleft' || k === 'arrowright') { if (this.menu || this.m.so || box?.type === 'range') return; e.preventDefault(); this.nextStyle(k === 'arrowright' ? 1 : -1); } // a slider in use keeps its arrow keys
+    else if (k === 'arrowup' || k === 'arrowdown') { if (this.menu || this.m.so || box?.type === 'range') return; e.preventDefault(); this.nextFormation(k === 'arrowdown' ? 1 : -1); }
     else if (k === 't') this.togglePanel();
   };
   private keyUp = (e: KeyboardEvent) => { if (e.key === ' ' && (document.activeElement as HTMLElement | null)?.tagName === 'BUTTON') e.preventDefault(); }; // some browsers press the button here
@@ -62,8 +67,14 @@ export class MatchView {
   /** Step through the team styles, in the order the Tactics panel lists them, and show where we are. */
   private nextStyle(d: 1 | -1) {
     const n = M.STYLES.length, i = this.styleNow(), to = i < 0 ? (d > 0 ? 0 : n - 1) : (i + d + n) % n; this.m.setSliders(this.side, M.STYLES[to].s); if (this.tab === 'tactics') this.panel();
-    this.say(`<span class="styles">${M.STYLES.map((s, j) => `<span class="${j === to ? 'now' : ''}">${s.name}</span>`).join('')}</span><small>${M.STYLES[to].blurb}</small>`);
+    this.say(this.strip(M.STYLES.map(s => s.name), to) + `<small>${M.STYLES[to].blurb}</small>`);
   }
+  /** The same for formations. */
+  private nextFormation(d: 1 | -1) {
+    const l = M.FORMATIONS, n = l.length, i = l.indexOf(this.m.teams[this.side].tactic.formation), to = i < 0 ? (d > 0 ? 0 : n - 1) : (i + d + n) % n; this.m.setSlots(this.side, l[to], M.formationSlots(l[to])); if (this.tab === 'tactics') this.panel();
+    this.say(this.strip(l, to));
+  }
+  private strip(names: string[], now: number) { return `<span class="styles">${names.map((s, j) => `<span class="${j === now ? 'now' : ''}">${s}</span>`).join('')}</span>`; }
   /** A short message near the bottom of the picture. */
   private say(html: string) { const n = this.$('nt'); n.innerHTML = html; n.classList.add('on'); clearTimeout(this.noteT); this.noteT = window.setTimeout(() => n.classList.remove('on'), 1600); }
   private togglePanel() { this.g.settings.panel = !this.open; this.showPanel(!this.open); }
@@ -80,12 +91,22 @@ export class MatchView {
     const s = this.g.settings; this.$('mv').innerHTML = `<div class="menu" role="dialog" aria-label="Match menu"><h2>Match menu</h2><button class="go big" data-m="close">Back to the match</button>
       <h4>Speed</h4><div class="chips">${[1, 2, 3, 4].map(v => `<button data-m="speed" data-v="${v}" aria-pressed="${v === this.speed}">${v}×</button>`).join('')}</div>
       <h4>Camera <kbd>C</kbd></h4><div class="chips">${this.cams().map(([k, n]) => `<button data-m="cam" data-v="${k}" aria-pressed="${k === this.view || !!this.note}">${n}</button>`).join('')}</div>${this.note ? `<p class="hint">${this.note}</p>` : ''}
-      <h4>Sound</h4>${audioPanel(s)}<button data-m="full">Full screen <kbd>F</kbd></button><button data-m="skip">Skip to the end of the match</button></div>`;
+      <h4>Sound</h4>${audioPanel(s)}${graphicsPanel(s, 'm')}<button data-m="full">Full screen <kbd>F</kbd></button><button data-m="skip">Skip to the end of the match</button></div>`;
   }
 
   private gone = false;
-  destroy() { this.gone = true; document.removeEventListener('keydown', this.key); document.removeEventListener('keyup', this.keyUp); clearTimeout(this.noteT); this.snd.destroy(); this.root.onchange = null; this.p3?.destroy(); this.p3 = null; cancelAnimationFrame(this.raf); this.ro.disconnect(); this.root.onclick = null; this.root.oninput = null; }
+  destroy() { this.gone = true; clearTimeout(this.nap); for (const e of WAKE) document.removeEventListener(e, this.wake); document.removeEventListener('keydown', this.key); document.removeEventListener('keyup', this.keyUp); clearTimeout(this.noteT); this.snd.destroy(); this.root.onchange = null; this.p3?.destroy(); this.p3 = null; cancelAnimationFrame(this.raf); this.ro.disconnect(); this.root.onclick = null; this.root.oninput = null; }
+  private due = 0; private nap = 0; private lively = 0; private frames = 0; private counted = 0;
+  /** Draw for a moment longer, even when paused, so the picture can catch up with a change. */
+  private wake = () => { if (this.gone || this.ended) return; const now = performance.now(); this.lively = now + 1500; if (this.nap) { clearTimeout(this.nap); this.nap = 0; this.last = this.from = now; this.raf = requestAnimationFrame(this.loop); } };
+  /** Pictures drawn in the last half second or so, in the corner. */
+  private count(now: number, drew: boolean) {
+    if (drew) this.frames++; const t = now - this.counted; if (t < 500) return; const el = this.$('fps'), on = !!this.g.settings.showFps, text = `${Math.round(this.frames * 1000 / t)} FPS`; this.frames = 0; this.counted = now;
+    if (el.hidden === on) el.hidden = !on; if (on && el.textContent !== text) el.textContent = text;
+  }
   private loop = (now: number) => {
+    const limit = this.g.settings.fps ?? M.FPS, still = this.paused && !this.m.finished && now > this.lively; if (this.p3) this.p3.limit = limit;
+    if (limit && !still) { if (now < this.due - 2) { this.raf = requestAnimationFrame(this.loop); return; } const gap = 1000 / limit; this.due = now - this.due > gap ? now + gap : this.due + gap; }
     const dt = Math.min(.1, (now - this.last) / 1000); this.last = now;
     if (!this.paused && !this.m.finished) {
       this.acc += dt * this.speed;
@@ -94,8 +115,9 @@ export class MatchView {
         if (this.m.halfTime) { this.pause(true, ['', '', 'Start second half', 'Start extra time', 'Start last 15 minutes'][this.m.half]); this.acc = 0; break; }
       }
     }
-    this.draw(Math.min(1, this.acc / DT)); this.hud(); this.snd.update(this.m, this.p3 && this.view !== '2d' ? this.lag / this.speed : 0); this.caption();
-    if (this.m.finished) this.end(); else this.raf = requestAnimationFrame(this.loop);
+    if (!still) this.draw(Math.min(1, this.acc / DT)); this.count(now, !still); this.hud(); this.snd.update(this.m, this.p3 && this.view !== '2d' ? this.lag / this.speed : 0); this.caption();
+    if (this.m.finished) this.end(); else if (still) this.nap = window.setTimeout(() => { this.nap = 0; this.raf = requestAnimationFrame(this.loop); }, 100); // nothing moves, but the crowd and commentator may still be talking
+    else this.raf = requestAnimationFrame(this.loop);
   };
   private $(id: string) { return this.root.querySelector<HTMLElement>('#' + id)!; }
   /** Who is being booked or substituted, over the picture. */
@@ -116,7 +138,7 @@ export class MatchView {
   private label = 'Continue';
   private pause(p: boolean, label = 'Continue') { this.label = label; this.snd.pause(p, this.m.linedUp); this.paused = p; const b = this.$('pp'); b.textContent = p ? label : 'Pause'; b.parentElement!.classList.toggle('go', p); if (this.tab === 'tactics') this.panel(); }
   private end() {
-    if (this.ended) return; this.ended = true; cancelAnimationFrame(this.raf);
+    if (this.ended) return; this.ended = true; cancelAnimationFrame(this.raf); clearTimeout(this.nap); this.nap = 0; this.$('fps').hidden = true;
     this.wrap();
   }
   private wrap() {
@@ -138,6 +160,7 @@ export class MatchView {
       case 'menu': this.setMenu(true); break;
       case 'close': this.setMenu(false); break;
       case 'full': void fullScreen(); break;
+      case 'fps': this.g.settings.fps = +v as 30; this.drawMenu(); break;
       case 'shade': if (ev.target === b) this.setMenu(false); break;
       case 'panel': this.togglePanel(); break;
       case 'cam': this.setCam(v as Cam); break;
@@ -153,7 +176,7 @@ export class MatchView {
     }
   }
   private input(ev: Event) {
-    const i = ev.target as HTMLInputElement; if (audioInput(this.g.settings, i)) { if (i.dataset.snd === 'all') this.snd.toggle(i.checked); this.snd.levels(this.g.settings.audio ?? M.AUDIO); return; } const k = i.dataset.live as keyof M.Sliders; if (!k) return;
+    const i = ev.target as HTMLInputElement; if (i.dataset.set === 'showFps') { this.g.settings.showFps = i.checked; this.counted = 0; return; } if (audioInput(this.g.settings, i)) { if (i.dataset.snd === 'all') this.snd.toggle(i.checked); this.snd.levels(this.g.settings.audio ?? M.AUDIO); return; } const k = i.dataset.live as keyof M.Sliders; if (!k) return;
     this.m.setSliders(this.side, { [k]: +i.value }); i.parentElement!.querySelector('output')!.textContent = SLIDERS.find(s => s[0] === k)![2][+i.value - 1];
   }
   private panel() {
@@ -161,7 +184,7 @@ export class MatchView {
     this.root.querySelectorAll<HTMLElement>('[data-m=tab]').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.v === this.tab)));
     const m = this.m, el = this.$('mp'), t = m.teams[this.side].tactic;
     if (this.tab === 'feed') el.innerHTML = `<ol class="feed">${[...m.events].reverse().map(e => `<li class="${e.kind}"><b>${e.min}${e.plus ? `+${e.plus}` : ''}'</b><span>${e.text}</span></li>`).join('')}</ol>`;
-    if (this.tab === 'tactics') el.innerHTML = `<p class="hint">Changes are for this match only.${this.paused && !m.linedUp ? ' Players move into the new shape when you continue.' : ''}</p><h4>Style <kbd>←</kbd> <kbd>→</kbd></h4><div class="chips">${M.STYLES.map(s => `<button data-m="style" data-v="${s.name}" title="${s.blurb}" aria-pressed="${SLIDERS.every(([k]) => s.s[k] === t[k])}">${s.name}</button>`).join('')}</div>${sliders(t, 'live')}<h4>Formation</h4><div class="chips">${M.FORMATIONS.map(f => `<button data-m="form" data-v="${f}" aria-pressed="${f === t.formation}">${f}</button>`).join('')}</div>`;
+    if (this.tab === 'tactics') el.innerHTML = `<p class="hint">Changes are for this match only.${this.paused && !m.linedUp ? ' Players move into the new shape when you continue.' : ''}</p><h4>Style <kbd>←</kbd> <kbd>→</kbd></h4><div class="chips">${M.STYLES.map(s => `<button data-m="style" data-v="${s.name}" title="${s.blurb}" aria-pressed="${SLIDERS.every(([k]) => s.s[k] === t[k])}">${s.name}</button>`).join('')}</div>${sliders(t, 'live')}<h4>Formation <kbd>↑</kbd> <kbd>↓</kbd></h4><div class="chips">${M.FORMATIONS.map(f => `<button data-m="form" data-v="${f}" aria-pressed="${f === t.formation}">${f}</button>`).join('')}</div>`;
     if (this.tab === 'pens') {
       const seen = m.kicks, n = (t: number) => seen.filter(k => k.team === t && k.ok).length;
       el.innerHTML = `<h3>Penalty shoot-out</h3>${[0, 1].map(t => `<div class="so"><b>${m.teams[t].name}</b><strong>${n(t)}</strong><p>${seen.filter(k => k.team === t).map(k => `<i class="${k.ok ? 'in' : 'out'}" title="${k.p.name}">${k.ok ? '✓' : '✕'}</i>`).join('')}</p></div>`).join('')}<ol class="feed">${[...seen].reverse().map(k => `<li><b>${k.ok ? '✓' : '✕'}</b><span>${k.p.name} (${m.teams[k.team].name}) ${k.ok ? 'scores' : 'misses'}.</span></li>`).join('') || '<li><span></span><span>The first taker walks up.</span></li>'}</ol>`;

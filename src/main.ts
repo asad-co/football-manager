@@ -8,7 +8,7 @@ import * as K from './market';
 import * as S from './season';
 import { playSeconds } from './engine';
 import { migrate } from './migrate';
-import { audioInput, audioPanel, crest, fitBar, fullScreen, ink, num, onWhite, ord, posTag, potText, sliders, SLIDERS, status } from './ui/bits';
+import { audioInput, audioPanel, crest, fitBar, fullScreen, graphicsPanel, ink, num, onWhite, ord, posTag, potText, sliders, SLIDERS, status } from './ui/bits';
 import { clubLine as line, cupsPage, financesPage, fixturesPage, resultList, tableHtml, venueLine, venueTag, zoneKey, type CupPick } from './ui/pages';
 import { MatchView } from './ui/matchview';
 
@@ -186,7 +186,7 @@ function league() {
 const playedDivs = () => new Map(g!.fixtures.filter(f => f.kind === 'L' && f.rd === 1).flatMap(f => [[f.h, f.div], [f.a, f.div]] as [number, number][]));
 function clubView() {
   const s = g!.settings, A = M.countryOf(me().div) * 2;
-  return `<div class="grid"><section><h3>Settings</h3><h4>Match length</h4><div class="chips">${[3, 5, 10, 20].map(m => `<button data-act="mins" data-v="${m}" aria-pressed="${s.matchMinutes === m}">${m} minutes</button>`).join('')}</div><p class="hint">For the whole match. Play runs at the same speed on every setting, and longer matches have more of it. A cup match that ends level adds a third for extra time, then penalties.</p><label class="chk"><input type="checkbox" data-set="names" ${s.names ? 'checked' : ''}> Show player names on the pitch <small>(in 3D, the player on the ball and the nearest challenger, with stamina)</small></label><label class="chk"><input type="checkbox" data-set="autoSubs" ${s.autoSubs ? 'checked' : ''}> Let my assistant make substitutions</label><h4>Sound</h4>${audioPanel(s)}</section>
+  return `<div class="grid"><section><h3>Settings</h3><h4>Match length</h4><div class="chips">${[3, 5, 10, 20].map(m => `<button data-act="mins" data-v="${m}" aria-pressed="${s.matchMinutes === m}">${m} minutes</button>`).join('')}</div><p class="hint">For the whole match. Play runs at the same speed on every setting, and longer matches have more of it. A cup match that ends level adds a third for extra time, then penalties.</p><label class="chk"><input type="checkbox" data-set="names" ${s.names ? 'checked' : ''}> Show player names on the pitch <small>(in 3D, the player on the ball and the nearest challenger, with stamina)</small></label><label class="chk"><input type="checkbox" data-set="autoSubs" ${s.autoSubs ? 'checked' : ''}> Let my assistant make substitutions</label>${graphicsPanel(s, 'act')}<h4>Sound</h4>${audioPanel(s)}</section>
   <section><h3>Save</h3><p class="hint">The game saves itself in this browser after everything you do.</p><button data-act="quit">Back to club selection</button></section>
   <section class="wide scroll"><h3>History</h3>${g!.history.length ? `<table class="lg"><thead><tr><th>Season</th><th>You finished</th><th>You won</th><th>Prize money</th><th>${M.DIVS[A]}</th><th>${M.DIVS[A + 1]}</th><th>${M.cupName(A)}</th><th>${M.EUROS[0]}</th><th>Your league's top scorer</th></tr></thead><tbody>${g!.history.map(h => `<tr><td>${h.year}/${(h.year + 1) % 100}</td><td>${ord(h.userPos)}, ${M.DIVS[h.userDiv]}</td><td>${h.won?.join(', ') || '–'}</td><td>${h.prize === undefined ? '–' : M.money(h.prize)}</td><td>${clubLine(h.champ[0])}</td><td>${clubLine(h.champ[1])}</td><td>${h.cups ? clubLine(h.cups[0]) : '–'}</td><td>${h.euro ? clubLine(h.euro[0]) : '–'}</td><td>${h.top.name}, ${h.top.goals}</td></tr>`).join('')}</tbody></table>` : '<p class="hint">Finish a season to start your history.</p>'}</section></div>`;
 }
@@ -295,6 +295,7 @@ document.addEventListener('click', e => {
     case 'cup': cup = { kind: v[0] as 'C', div: +v.slice(1) }; render(); break;
     case 'div': div = +v; render(); break;
     case 'round': round += +v; render(); break;
+    case 'fps': g!.settings.fps = +v as 30; save(); render(); break;
     case 'mins': g!.settings.matchMinutes = +v as 3; save(); render(); break;
   }
 });

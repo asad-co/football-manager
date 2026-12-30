@@ -47,6 +47,8 @@ export function audioInput(s: M.Settings, i: HTMLInputElement) {
   else { s.audio = { ...(s.audio ?? M.AUDIO), [k]: +i.value }; i.parentElement!.querySelector('output')!.textContent = loud(+i.value); }
   return true;
 }
+/** Frame rate settings, used in Settings (`act`) and during a match (`m`). */
+export const graphicsPanel = (s: M.Settings, act: 'act' | 'm') => `<h4>Frame rate limit</h4><div class="chips">${([[30, '30 FPS'], [60, '60 FPS'], [0, 'No limit']] as const).map(([v, n]) => `<button data-${act}="fps" data-v="${v}" aria-pressed="${v === (s.fps ?? M.FPS)}">${n}</button>`).join('')}</div><p class="hint">Lower keeps the computer cooler, higher looks smoother. The match runs at the same speed either way.</p><label class="chk"><input type="checkbox" data-set="showFps" ${s.showFps ? 'checked' : ''}> Show FPS during matches</label>`;
 /** Fill the screen, or go back to the window. Where the browser allows it, Esc still opens the match menu, and holding Esc leaves full screen. */
 export async function fullScreen() {
   const keys = (navigator as { keyboard?: { lock?: (k: string[]) => Promise<void> } }).keyboard;
