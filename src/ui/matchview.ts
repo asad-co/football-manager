@@ -1,24 +1,41 @@
 import { DT, Match, PL, PW } from '../engine';
 import * as M from '../model';
 import type { Fixture, Game } from '../model';
+import type { Cam, Pitch3D } from './pitch3d';
 import { crest, fitBar, ink, kits, posTag, sliders, SLIDERS } from './bits';
+
+const VIEWS: [Cam | '2d', string][] = [['tv', '3D: TV camera'], ['close', '3D: Close up'], ['behind', '3D: Behind your team'], ['top', '3D: From above'], ['2d', '2D: Flat pitch']];
 
 export class MatchView {
   m: Match; side: 0 | 1; paused = false; speed = 1; tab: 'feed' | 'tactics' | 'subs' | 'stats' | 'pens' = 'feed';
   private kick = 0; private kickT = 0; // penalties shown so far in a shoot-out
   private raf = 0; private acc = 0; private last = 0; private shown = -1; private kit: [string, string]; private out = 0; private ro: ResizeObserver; private ended = false;
-  constructor(private g: Game, f: Fixture, m: Match, private root: HTMLElement, private done: () => void) {
+  private p3: Pitch3D | null = null; private from = { t: 0, now: 0 }; private note = '';
+  constructor(private g: Game, private f: Fixture, m: Match, private root: HTMLElement, private done: () => void) {
     this.m = m; this.side = f.h === g.user ? 0 : 1;
     const h = g.clubs[f.h], a = g.clubs[f.a]; this.kit = kits(h, a);
     root.innerHTML = `<div class="match">
       <header class="score"><div class="t">${crest(h, 34)}<b>${h.short}</b><i style="background:${this.kit[0]}"></i></div><div class="s"><strong id="sc">0–0</strong><span id="clk">1'</span></div><div class="t r"><i style="background:${this.kit[1]}"></i><b>${a.short}</b>${crest(a, 34)}</div></header>
-      <div class="mbody"><div class="field"><canvas id="cv"></canvas><div class="ctl"><button data-m="pause" id="pp">Pause</button>${[1, 2, 4].map(s => `<button data-m="speed" data-v="${s}" aria-pressed="${s === 1}">${s}×</button>`).join('')}<button data-m="skip">Skip to full-time</button><span class="ticker" id="tick"></span></div></div>
+      <div class="mbody"><div class="field"><canvas id="cv"></canvas><canvas id="c3" hidden></canvas><div class="flash" id="fl" hidden>GOAL</div><div class="views"><label>View <select id="vw">${VIEWS.map(([k, n]) => `<option value="${k}" ${k === this.view ? 'selected' : ''}>${n}</option>`).join('')}</select></label></div><div class="ctl"><button data-m="pause" id="pp">Pause</button>${[1, 2, 4].map(s => `<button data-m="speed" data-v="${s}" aria-pressed="${s === 1}">${s}×</button>`).join('')}<button data-m="skip">Skip to full-time</button><span class="ticker" id="tick"></span></div></div>
       <aside><nav class="tabs">${[['feed', 'Commentary'], ['tactics', 'Tactics'], ['subs', 'Subs'], ['stats', 'Stats']].map(([k, n]) => `<button data-m="tab" data-v="${k}">${n}</button>`).join('')}</nav><div id="mp"></div></aside></div></div>`;
-    root.onclick = e => this.click(e); root.oninput = e => this.input(e);
-    this.ro = new ResizeObserver(() => this.draw(1)); this.ro.observe(root.querySelector('.field')!);
-    this.panel(); this.last = performance.now(); this.raf = requestAnimationFrame(this.loop);
+    root.onclick = e => this.click(e); root.oninput = e => this.input(e); root.onchange = e => { const s = e.target as HTMLSelectElement; if (s.id === 'vw') { g.settings.view = s.value as Cam; s.blur(); void this.setView(); } };
+    this.ro = new ResizeObserver(() => { this.p3?.resize(); this.draw(1); }); this.ro.observe(root.querySelector('.field')!);
+    this.panel(); this.last = performance.now(); this.raf = requestAnimationFrame(this.loop); void this.setView();
   }
-  destroy() { cancelAnimationFrame(this.raf); clearInterval(this.kickT); this.ro.disconnect(); this.root.onclick = null; this.root.oninput = null; }
+  private get view() { return this.g.settings.view ?? 'tv'; }
+  /** Switch between the flat pitch and the 3D cameras. Falls back to 2D if the browser can't do 3D. */
+  private async setView() {
+    if (this.view !== '2d' && !this.p3 && !this.note) try {
+      const { Pitch3D } = await import('./pitch3d'); await document.fonts.load('600 32px "Barlow Condensed"'); await document.fonts.load('700 32px "Barlow Condensed"');
+      if (this.gone) return; const g = this.g, f = this.f;
+      if (!this.p3) this.p3 = new Pitch3D(this.$('c3') as HTMLCanvasElement, { home: g.clubs[f.h], away: g.clubs[f.a], kit: this.kit, night: f.kind !== 'L', comp: M.compName(f), side: this.side, names: g.settings.names });
+    } catch (e) { console.warn('3D view unavailable', e); this.note = "3D isn't available in this browser, so this is the 2D view."; const v = this.$('vw') as HTMLSelectElement; v.disabled = true; v.value = '2d'; v.title = this.note; }
+    const on = this.view !== '2d' && !!this.p3; this.$('cv').hidden = on; this.$('c3').hidden = !on;
+    if (on) { this.p3!.setCam(this.view as Cam); this.p3!.resize(); }
+    this.draw(1);
+  }
+  private gone = false;
+  destroy() { this.gone = true; this.root.onchange = null; this.p3?.destroy(); this.p3 = null; cancelAnimationFrame(this.raf); clearInterval(this.kickT); this.ro.disconnect(); this.root.onclick = null; this.root.oninput = null; }
   private loop = (now: number) => {
     const dt = Math.min(.1, (now - this.last) / 1000); this.last = now;
     if (!this.paused && !this.m.finished) {
@@ -91,6 +108,12 @@ export class MatchView {
     }
   }
   private draw(k: number) {
+    const fl = this.root.querySelector<HTMLElement>('#fl');
+    if (this.p3 && this.view !== '2d') {
+      const now = performance.now(), t = this.m.clock - 1 + k, a = this.from, dt = Math.max(0, Math.min(.5, (t * DT) - a.t)), real = Math.min(1, (now - a.now) / 1000); this.from = { t: t * DT, now };
+      this.p3.draw(this.m, k, dt, real, this.g.settings.names); if (fl) { fl.hidden = this.m.goalFlash <= 0; fl.style.opacity = String(Math.min(1, this.m.goalFlash)); } return;
+    }
+    if (fl) fl.hidden = true;
     const cv = this.root.querySelector<HTMLCanvasElement>('#cv'); if (!cv) return;
     const box = cv.parentElement!, w = box.clientWidth, h = Math.min(w * 74 / 112, box.clientHeight - 56), W = h * 112 / 74, dpr = devicePixelRatio || 1;
     if (cv.width !== Math.round(W * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(h * dpr); cv.style.width = W + 'px'; cv.style.height = h + 'px'; }

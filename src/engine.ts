@@ -40,7 +40,7 @@ export class Match {
   score = [0, 0]; stats = [zero(), zero()]; events: Ev[] = [];
   ball = { x: PL / 2, y: MID, z: 0, px: PL / 2, py: MID, pz: 0, vx: 0, vy: 0, vz: 0 };
   owner: MP | null = null; restart: Restart | null = null; shot: Shot | null = null;
-  goalFlash = 0;
+  goalFlash = 0; lastGoal: T | null = null;
   /** Penalty shoot-out, filled in at full-time when a knockout match is level. */
   pens: number[] | null = null; kicks: { team: T; p: Player; ok: boolean }[] = [];
   /** True before each half kicks off, while both teams stand in formation. */
@@ -64,6 +64,8 @@ export class Match {
     this.lineUp();
     this.say(this.kickFirst, 'info', `${home.name} against ${away.name} is under way.`);
   }
+  /** Steps played, including while the match clock is stopped. */
+  clock = 0;
   get minute() { return Math.min(90, Math.floor(this.time / this.length * 90) + 1); }
   all() { return [...this.on[0], ...this.on[1]]; }
   everyone() { return [...this.all(), ...this.used]; }
@@ -135,7 +137,7 @@ export class Match {
   // --- main loop
   tick() {
     if (this.finished) return;
-    const dt = DT;
+    const dt = DT; this.clock++;
     this.halfTime = this.linedUp = false;
     if (!this.restart || this.restart.t > 0) this.time += dt; // clock stops while teams get set
     this.goalFlash = Math.max(0, this.goalFlash - dt);
@@ -553,7 +555,7 @@ export class Match {
     return false;
   }
   private goal(s: Shot) {
-    const t = s.by.team; this.score[t]++; s.by.goals++; s.by.rating += .95; this.shot = null; this.goalFlash = 2.5;
+    const t = s.by.team; this.score[t]++; this.lastGoal = t; s.by.goals++; s.by.rating += .95; this.shot = null; this.goalFlash = 2.5;
     let how = s.header ? 'heads in' : s.xg > .3 ? 'taps in' : s.xg < .05 ? 'scores from long range' : this.r.pick(['finishes', 'scores', 'beats the keeper']);
     if (s.assist) { s.assist.assists++; s.assist.rating += .6; how += `, set up by ${last(s.assist)}`; }
     this.say(t, 'goal', `GOAL! ${last(s.by)} ${how}. ${this.score[0]}–${this.score[1]}`, s.by.p.id);

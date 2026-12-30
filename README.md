@@ -21,6 +21,7 @@ Saves live in your browser's storage for that address, so keep using the same br
 | `src/market.ts` | Transfers, offers and AI clubs' deals |
 | `src/season.ts` | Money, fitness, promotion, ageing, youth players, and quick results for every other match |
 | `src/migrate.ts` | Upgrades saves from the old one-country version |
+| `src/ui/pitch3d.ts` | The 3D match view (three.js). It only draws, so it can't change a result |
 | `src/main.ts`, `src/ui/` | Screens and the live match view |
 
 ## Checks
